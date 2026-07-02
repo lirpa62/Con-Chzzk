@@ -300,6 +300,11 @@ FakesAssemblies/
 # Node.js Tools for Visual Studio
 .ntvs_analysis.dat
 node_modules/
+dist/
+
+scripts/*
+!scripts/package-store.sh
+!scripts/package-xpi.sh
 
 # Visual Studio 6 build log
 *.plg
@@ -416,3 +421,5 @@ FodyWeavers.xsd
 *.msix
 *.msm
 *.msp
+
+*.xpi

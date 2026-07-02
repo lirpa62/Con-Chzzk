@@ -2,6 +2,80 @@ const GET_USER_STATUS_API =
   "https://comm-api.game.naver.com/nng_main/v1/user/getUserStatus";
 const CHZZK_CATEGORY_URL = "https://chzzk.naver.com/category/ALL";
 const CHZZK_WATCHPARTY_URL = "https://chzzk.naver.com/watchparty/";
+const POPUP_THEME_STORAGE_KEY = "popupTheme";
+const POPUP_THEME_DARK = "dark";
+const POPUP_THEME_LIGHT = "light";
+
+// 채널 이미지 URL을 팝업(popup/ 디렉터리) 기준 경로로 정규화한다.
+// 값이 없거나, 과거 버전이 저장한 잘못된 상대경로("icon_128.png")인 경우
+// 팝업에서 보이는 "../icon_128.png"로 교정한다.
+function normalizeChannelImageUrl(url) {
+  const fallback = "../icon_128.png";
+  if (!url) return fallback;
+  if (/^https?:\/\//i.test(url)) return url; // 원격 이미지는 그대로
+  // 확장 루트의 기본 아이콘을 가리키는 다양한 표기를 팝업 기준 경로로 통일
+  if (/(^|\/)icon_128\.png$/.test(url)) return fallback;
+  return url;
+}
+
+const CHZZK_BASE_URL = "https://chzzk.naver.com";
+
+// 알림을 "읽음"으로 낙관적 표시(UI 즉시) + 배경에 영속화 요청.
+// 우클릭/휠/Ctrl·Cmd 클릭으로 브라우저가 네이티브로 새 탭을 여는 경우,
+// background의 클릭 핸들러가 동작하지 않으므로 읽음 처리를 별도로 보장한다.
+function markNotificationReadOptimistic(itemId, itemElement, _url) {
+  if (itemElement) itemElement.classList.add("read");
+  // 가상 리스트 메모리 상태도 반영(재렌더 시 유지)
+  try {
+    const it = virtualState.items.find((x) => x && x.id === itemId);
+    if (it) it.read = true;
+  } catch {}
+  chrome.runtime.sendMessage({ type: "MARK_ONE_READ", notificationId: itemId });
+}
+
+// 알림 아이템이 가리키는 목표 URL을 계산한다.
+// background.js의 handleNotificationClick과 동일한 매핑을 유지한다.
+// (알림이 리스트에서 사라졌거나 클릭 처리가 누락되는 경우의 폴백/새 탭 열기에 사용)
+function getNotificationUrl(item) {
+  if (!item) return "";
+  switch (item.type) {
+    case "CATEGORY":
+    case "LIVETITLE":
+    case "CATEGORY/LIVETITLE":
+    case "WATCHPARTY":
+    case "DROPS":
+    case "ADULT":
+    case "LIVE":
+    case "LIVE_OFF":
+    case "DONATION_START":
+    case "DONATION_END":
+    case "PARTY_LEFT":
+    case "PARTY_END":
+    case "LOGPOWER":
+    case "PREDICTION_START":
+    case "PREDICTION_END":
+      return item.channelId ? `${CHZZK_BASE_URL}/live/${item.channelId}` : "";
+    case "SUBSCRIPTION_GIFT_RECEIVED":
+    case "SUBSCRIPTION_GIFT_EXPIRING":
+      return item.channelId ? `${CHZZK_BASE_URL}/${item.channelId}` : "";
+    case "PARTY_START":
+      return item.partyNo
+        ? `${CHZZK_BASE_URL}/party-lives/${item.partyNo}`
+        : "";
+    case "POST":
+      return item.channelId && item.commentId
+        ? `${CHZZK_BASE_URL}/${item.channelId}/community/detail/${item.commentId}`
+        : "";
+    case "VIDEO":
+      return item.videoNo ? `${CHZZK_BASE_URL}/video/${item.videoNo}` : "";
+    case "LOUNGE":
+      return item.feedLink || "";
+    case "BANNER":
+      return item.landingUrl || "";
+    default:
+      return "";
+  }
+}
 
 const allSVG = `<svg width="15" height="15" viewBox="0 0 355 218" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
               <rect width="355" height="218" fill="url(#pattern0_13_54)"></rect>
@@ -447,6 +521,22 @@ function makeLogPowerTitleSVG() {
             </svg>`;
 }
 
+function makeSubscriberGiftSVG() {
+  const uniqueId = Math.random().toString(36).slice(2);
+  const patternId = `pattern0_84_70_${uniqueId}`;
+  const imageId = `image0_84_70_${uniqueId}`;
+
+  return `<svg width="16" height="16" viewBox="0 0 72 72" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <rect width="72" height="72" fill="url(#${patternId})"></rect>
+    <defs>
+      <pattern id="${patternId}" patternContentUnits="objectBoundingBox" width="1" height="1">
+        <use xlink:href="#${imageId}" transform="scale(0.0138889)"></use>
+      </pattern>
+      <image id="${imageId}" width="72" height="72" preserveAspectRatio="none" xlink:href="../svg_texture/subscriber_gift_texture.png"></image>
+    </defs>
+  </svg>`;
+}
+
 function makeLogPowerSVG() {
   const uniqueId = Math.random().toString(36).slice(2);
   const maskId = `mask0_4502_4387_${uniqueId}`;
@@ -489,11 +579,20 @@ function formatKoreanNumber(num) {
   return num.toLocaleString();
 }
 
+function makeSubscriptionGiftTierText(tierNo) {
+  const n = Number(tierNo);
+  return Number.isFinite(n) && n > 0 ? `티어 ${n}` : "구독";
+}
+
 let currentFilter = "ALL";
 let timeUpdaterInterval = null; // 인터벌 ID를 저장할 변수
 let predictionUpdaterInterval = null;
 
 let suppressNextStorageRerender = false;
+// 개별 삭제를 낙관적으로 처리할 때, 배경의 실제 삭제가 완료(스토리지 반영)될
+// 때까지 해당 id를 모아둔다. 그 사이에 다른 스토리지 변경으로 재렌더가 일어나도
+// 이 id들은 목록에서 제외하여 "삭제가 원상복구되는" 깜빡임을 막는다.
+const pendingDeleteIds = new Set();
 // === Virtual list config ===
 const VIRTUAL_CHUNK = 100; // 한번에 추가로 그릴 개수 (100~200 권장)
 const VIRTUAL_OVERSCAN = 0; // (옵션) 여유분, 지금은 0
@@ -628,6 +727,56 @@ function updateAllTimestamps() {
   });
 }
 
+function normalizePopupTheme(theme) {
+  return theme === POPUP_THEME_DARK ? POPUP_THEME_DARK : POPUP_THEME_LIGHT;
+}
+
+function applyPopupTheme(theme) {
+  const nextTheme = normalizePopupTheme(theme);
+  const isDark = nextTheme === POPUP_THEME_DARK;
+  const themeToggleBtn = document.getElementById("theme-toggle-btn");
+
+  document.documentElement.dataset.theme = nextTheme;
+  document.body.dataset.theme = nextTheme;
+  try {
+    localStorage.setItem(POPUP_THEME_STORAGE_KEY, nextTheme);
+  } catch (_) {
+    // Best-effort cache for first-paint theme initialization.
+  }
+
+  if (themeToggleBtn) {
+    themeToggleBtn.setAttribute("aria-pressed", String(isDark));
+    themeToggleBtn.setAttribute(
+      "aria-label",
+      isDark ? "팝업 라이트 모드로 전환" : "팝업 다크 모드로 전환"
+    );
+    themeToggleBtn.title = isDark
+      ? "팝업 라이트 모드로 전환"
+      : "팝업 다크 모드로 전환";
+  }
+}
+
+async function initializePopupTheme() {
+  const themeToggleBtn = document.getElementById("theme-toggle-btn");
+  const saved = await chrome.storage.local.get({
+    [POPUP_THEME_STORAGE_KEY]: POPUP_THEME_LIGHT,
+  });
+
+  applyPopupTheme(saved[POPUP_THEME_STORAGE_KEY]);
+
+  if (!themeToggleBtn) return;
+
+  themeToggleBtn.addEventListener("click", async () => {
+    const nextTheme =
+      document.documentElement.dataset.theme === POPUP_THEME_DARK
+        ? POPUP_THEME_LIGHT
+        : POPUP_THEME_DARK;
+
+    applyPopupTheme(nextTheme);
+    await chrome.storage.local.set({ [POPUP_THEME_STORAGE_KEY]: nextTheme });
+  });
+}
+
 function hasTooltip(element) {
   return (
     element.querySelector(".tooltip-text") !== null ||
@@ -659,6 +808,7 @@ function applyTooltip() {
   const thumbnailToggleBtn = document.getElementById(
     "video-thumbnail-toggle-btn"
   );
+  const themeToggleBtn = document.getElementById("theme-toggle-btn");
   const bookmarkBtn = document.getElementById("bookmark-btn");
 
   if (
@@ -670,6 +820,7 @@ function applyTooltip() {
     !displayLimitSettingsBtn &&
     !toggleFoldBtn &&
     !thumbnailToggleBtn &&
+    !themeToggleBtn &&
     !bookmarkBtn
   ) {
     return;
@@ -683,6 +834,7 @@ function applyTooltip() {
     hasTooltip(soundSettingsBtn) &&
     hasTooltip(settingsBtn) &&
     hasTooltip(thumbnailToggleBtn) &&
+    hasTooltip(themeToggleBtn) &&
     hasTooltip(bookmarkBtn) &&
     hasTooltip(toggleFoldBtn) &&
     hasTooltip(displayLimitSettingsBtn)
@@ -725,6 +877,10 @@ function applyTooltip() {
   thumbnailToggleTooltipText.className = "tooltip-text";
   thumbnailToggleTooltipText.textContent = "동영상 썸네일 켜기/끄기";
 
+  const themeToggleTooltipText = document.createElement("span");
+  themeToggleTooltipText.className = "tooltip-text";
+  themeToggleTooltipText.textContent = "라이트/다크 모드 전환";
+
   const bookmarkTooltipText = document.createElement("span");
   bookmarkTooltipText.className = "tooltip-text";
   bookmarkTooltipText.textContent = "북마크 목록";
@@ -744,6 +900,7 @@ function applyTooltip() {
   displayLimitSettingsBtn.classList.add("display-limit-settings-tooltip");
   toggleFoldBtn.classList.add("toggle-fold-tooltip");
   thumbnailToggleBtn.classList.add("thumbnail-toggle-tooltip");
+  themeToggleBtn.classList.add("theme-toggle-tooltip");
   bookmarkBtn.classList.add("bookmark-tooltip");
 
   // 4. 툴팁 텍스트를 버튼의 자식으로 추가
@@ -755,6 +912,7 @@ function applyTooltip() {
   displayLimitSettingsBtn.appendChild(displayLimitSettingsTooltipText);
   toggleFoldBtn.appendChild(toggleFoldTooltipText);
   thumbnailToggleBtn.appendChild(thumbnailToggleTooltipText);
+  themeToggleBtn.appendChild(themeToggleTooltipText);
   bookmarkBtn.appendChild(bookmarkTooltipText);
 }
 
@@ -915,6 +1073,7 @@ async function updateDonationAmounts() {
 
 // 팝업이 열릴 때마다 모든 상태를 확인하고 UI를 렌더링
 document.addEventListener("DOMContentLoaded", async () => {
+  await initializePopupTheme();
   initializeBookmark();
 
   requestAnimationFrame(() => {
@@ -994,7 +1153,9 @@ async function checkLoginStatus() {
   const { cachedLoginStatus } = await chrome.storage.session.get(
     "cachedLoginStatus"
   );
+  let renderedCachedStatus = false;
   if (cachedLoginStatus) {
+    renderedCachedStatus = true;
     updateLoginUI(
       cachedLoginStatus.isLoggedIn,
       cachedLoginStatus.nickname,
@@ -1005,21 +1166,20 @@ async function checkLoginStatus() {
   // --- API를 호출하여 최신 정보로 다시 렌더링  ---
   // 캐시와 실제 상태가 다를 경우를 대비한 최종 동기화
   try {
-    const response = await fetch(GET_USER_STATUS_API);
-    const data = await response.json();
-    const isLoggedIn = data.code === 200 && data.content?.userIdHash;
+    const data = await chrome.runtime.sendMessage({ type: "GET_LOGIN_STATUS" });
+    const isLoggedIn = !!data?.isLoggedIn;
     updateLoginUI(
       isLoggedIn,
-      data.content?.nickname,
-      data.content?.profileImageUrl
+      data?.nickname,
+      data?.profileImageUrl
     );
 
     if (isLoggedIn) {
       chrome.runtime.sendMessage({ type: "RUN_CHECK_IMMEDIATELY" });
     }
   } catch (error) {
-    // 네트워크 오류 시 로그아웃 상태로 표시
-    updateLoginUI(false);
+    // 네트워크/CORS 오류 시 기존 캐시가 있으면 UI를 로그아웃으로 덮어쓰지 않는다.
+    if (!renderedCachedStatus) updateLoginUI(false);
   }
 
   // 로그인 버튼 이벤트
@@ -1252,6 +1412,10 @@ function initializeAllToggles() {
     { toggleId: "community-pause-toggle", storageKey: "isCommunityPaused" },
     { toggleId: "chzzk-lounge-pause-toggle", storageKey: "isLoungePaused" },
     { toggleId: "chzzk-banner-pause-toggle", storageKey: "isBannerPaused" },
+    {
+      toggleId: "subscription-gift-pause-toggle",
+      storageKey: "isSubscriptionGiftPaused",
+    },
     { toggleId: "live-keep-pause-toggle", storageKey: "isLiveKeepPaused" },
     {
       toggleId: "live-off-keep-pause-toggle",
@@ -1299,6 +1463,10 @@ function initializeAllToggles() {
     {
       toggleId: "chzzk-banner-keep-pause-toggle",
       storageKey: "isBannerKeepPaused",
+    },
+    {
+      toggleId: "subscription-gift-keep-pause-toggle",
+      storageKey: "isSubscriptionGiftKeepPaused",
     },
   ];
 
@@ -2567,6 +2735,9 @@ async function renderNotificationCenter(options = { resetScroll: false }) {
   const markCommunityBtn = document.getElementById("mark-community-btn");
   const markLoungeBtn = document.getElementById("mark-lounge-btn");
   const markBannerBtn = document.getElementById("mark-banner-btn");
+  const markSubscriptionGiftBtn = document.getElementById(
+    "mark-subscription-gift-btn"
+  );
 
   const markAllReadBtn = document.getElementById("mark-all-read-btn");
   const markAllDeleteBtn = document.getElementById("mark-all-delete-btn");
@@ -2594,14 +2765,26 @@ async function renderNotificationCenter(options = { resetScroll: false }) {
 
   const displayLimit = typeof _displayLimit === "number" ? _displayLimit : 300;
 
+  // 낙관적 삭제 중인 항목은 스토리지에 아직 남아 있어도 화면에서 제외.
+  // 스토리지에서 이미 사라진 id는 pending 집합에서 정리(삭제 완료).
+  if (pendingDeleteIds.size) {
+    const stillPresent = new Set(notificationHistory.map((it) => it.id));
+    for (const id of [...pendingDeleteIds]) {
+      if (!stillPresent.has(id)) pendingDeleteIds.delete(id);
+    }
+  }
+
   const toggleBtn = document.getElementById("video-thumbnail-toggle-btn");
   if (toggleBtn) {
     toggleBtn.classList.toggle("active", Boolean(_isVideoThumbnailHidden));
     virtualState.isVideoThumbnailHidden = Boolean(_isVideoThumbnailHidden);
   }
 
-  // 1) 필터링/표시 상한 계산
-  const displayHistory = notificationHistory.slice(0, displayLimit);
+  // 1) 필터링/표시 상한 계산 (낙관적 삭제 중인 항목 제외)
+  const visibleHistory = pendingDeleteIds.size
+    ? notificationHistory.filter((it) => !pendingDeleteIds.has(it.id))
+    : notificationHistory;
+  const displayHistory = visibleHistory.slice(0, displayLimit);
   let filteredHistory = displayHistory;
   if (currentFilter !== "ALL") {
     if (currentFilter === "CATEGORY/LIVETITLE") {
@@ -2634,6 +2817,12 @@ async function renderNotificationCenter(options = { resetScroll: false }) {
       filteredHistory = displayHistory.filter(
         (item) =>
           item.type === "PREDICTION_START" || item.type === "PREDICTION_END"
+      );
+    } else if (currentFilter === "SUBSCRIPTION_GIFT") {
+      filteredHistory = displayHistory.filter(
+        (item) =>
+          item.type === "SUBSCRIPTION_GIFT_RECEIVED" ||
+          item.type === "SUBSCRIPTION_GIFT_EXPIRING"
       );
     } else {
       filteredHistory = displayHistory.filter(
@@ -2712,7 +2901,7 @@ async function renderNotificationCenter(options = { resetScroll: false }) {
   attachVirtualObserver(); // 스크롤 끝에 닿으면 다음 청크
 
   if (centerHeader) {
-    centerHeader.innerHTML = `최신 알림 <span>(${virtualState.filteredCounT}/${virtualState.displayLimit})</span>`;
+    centerHeader.innerHTML = `최신 알림 <span>(${virtualState.filteredCount}/${virtualState.displayLimit})</span>`;
   }
   // 옵션에 따라 스크롤을 초기화하도록 변경
   if (options.resetScroll) {
@@ -2828,6 +3017,12 @@ async function renderNotificationCenter(options = { resetScroll: false }) {
           markBannerBtn.style.alignItems = "center";
           markBannerBtn.title = "배너";
           break;
+        case "SUBSCRIPTION_GIFT_RECEIVED":
+        case "SUBSCRIPTION_GIFT_EXPIRING":
+          markSubscriptionGiftBtn.style.display = "flex";
+          markSubscriptionGiftBtn.style.alignItems = "center";
+          markSubscriptionGiftBtn.title = "구독권 선물";
+          break;
       }
     });
   }
@@ -2920,6 +3115,13 @@ async function renderNotificationCenter(options = { resetScroll: false }) {
       markAllDeleteBtn.innerHTML = `${bannerSVG}&nbsp;모두 삭제`;
       markAllReadBtn.innerHTML = `${bannerSVG}&nbsp;모두 읽음`;
       break;
+    case "SUBSCRIPTION_GIFT":
+      document
+        .getElementById("mark-subscription-gift-btn")
+        .classList.add("active-filter");
+      markAllDeleteBtn.innerHTML = `${makeSubscriberGiftSVG()}&nbsp;모두 삭제`;
+      markAllReadBtn.innerHTML = `${makeSubscriberGiftSVG()}&nbsp;모두 읽음`;
+      break;
   }
 
   // 4. 이벤트 리스너 설정
@@ -2970,6 +3172,12 @@ async function renderNotificationCenter(options = { resetScroll: false }) {
       if (currentFilter === "PREDICTION") {
         return (
           item.type === "PREDICTION_START" || item.type === "PREDICTION_END"
+        );
+      }
+      if (currentFilter === "SUBSCRIPTION_GIFT") {
+        return (
+          item.type === "SUBSCRIPTION_GIFT_RECEIVED" ||
+          item.type === "SUBSCRIPTION_GIFT_EXPIRING"
         );
       }
       return item.type === currentFilter;
@@ -3104,6 +3312,11 @@ async function renderNotificationCenter(options = { resetScroll: false }) {
     renderNotificationCenter({ resetScroll: true });
   };
 
+  markSubscriptionGiftBtn.onclick = () => {
+    currentFilter = "SUBSCRIPTION_GIFT";
+    renderNotificationCenter({ resetScroll: true });
+  };
+
   // 개별 아이템 클릭 (이벤트 위임)
   listElement.onclick = async (event) => {
     const target = event.target;
@@ -3169,7 +3382,10 @@ async function renderNotificationCenter(options = { resetScroll: false }) {
       // 5. 헤더 카운트 즉시 반영
       updateCenterHeader();
 
-      // 6. 이미 UI에 반영했으므로 다음 onChanged 1회는 무시
+      // 6. 배경의 실제 삭제가 스토리지에 반영될 때까지 이 id를 제외 목록에 등록.
+      //    (isChecking 대기 등으로 삭제가 지연돼도 재렌더 시 되살아나지 않음)
+      pendingDeleteIds.add(itemId);
+      // 바로 뒤따르는 1회 onChanged는 이미 UI에 반영했으므로 스킵(깜빡임 최소화)
       suppressNextStorageRerender = true;
 
       chrome.runtime.sendMessage({
@@ -3179,14 +3395,63 @@ async function renderNotificationCenter(options = { resetScroll: false }) {
       return;
     }
 
-    // 위 두 조건에 모두 해당하지 않으면 일반 클릭으로 처리
+    const itemUrl = itemElement.dataset.url || "";
+    const hasOverlay = itemElement.classList.contains("has-link-overlay");
+
+    // Ctrl/Cmd+클릭(또는 가운데 버튼): 새 탭에서 열기.
+    // 오버레이 링크가 있으면 브라우저가 네이티브로 새 탭을 열므로 기본 동작을
+    // 막지 않고, 읽음 처리만 한다(중복 열림 방지). 오버레이가 없으면 직접 연다.
+    const wantsNewTab =
+      event.button === 1 || event.ctrlKey || event.metaKey;
+    if (wantsNewTab) {
+      markNotificationReadOptimistic(itemId, itemElement, itemUrl);
+      if (!hasOverlay && itemUrl) {
+        // 링크가 없던 항목: background가 백그라운드 새 탭으로 열어줌
+        chrome.runtime.sendMessage({
+          type: "NOTIFICATION_CLICKED",
+          notificationId: itemId,
+          url: itemUrl,
+          keepActive: true,
+        });
+      }
+      return; // 팝업은 유지
+    }
+
+    // 일반 좌클릭: 읽음 처리 + 페이지 열기 후 팝업 닫기.
+    // 리스트에서 해당 알림을 못 찾는 경우를 대비해 url을 함께 전달(폴백).
     chrome.runtime.sendMessage({
       type: "NOTIFICATION_CLICKED",
       notificationId: itemId,
+      url: itemUrl,
     });
 
     // 사용자 경험을 위해 팝업을 즉시 닫음
     window.close();
+  };
+
+  // 가운데(휠) 클릭은 click이 아니라 auxclick으로 들어온다.
+  // 오버레이 링크가 있으면 브라우저 네이티브로 새 탭이 열리므로 읽음 처리만 하고,
+  // 링크가 없는 항목만 직접 새 탭으로 연다.
+  listElement.onauxclick = (event) => {
+    if (event.button !== 1) return; // 가운데 버튼만
+    const target = event.target;
+    if (target.closest(".mark-one-delete-btn")) return;
+    const itemElement = target.closest(".notification-item");
+    if (!itemElement) return;
+
+    const itemId = itemElement.dataset.id;
+    const itemUrl = itemElement.dataset.url || "";
+    const hasOverlay = itemElement.classList.contains("has-link-overlay");
+
+    markNotificationReadOptimistic(itemId, itemElement, itemUrl);
+    if (!hasOverlay && itemUrl) {
+      chrome.runtime.sendMessage({
+        type: "NOTIFICATION_CLICKED",
+        notificationId: itemId,
+        url: itemUrl,
+        keepActive: true,
+      });
+    }
   };
 
   updateCenterHeader();
@@ -3881,6 +4146,28 @@ function createNotificationNode(
   div.dataset.type = item.type;
   div.dataset.channelId =
     item.type === "BANNER" ? "chzzk-banner" : item.channelId;
+  // 휠/우클릭 새 탭 열기 및 클릭 폴백을 위해 목표 URL을 보관
+  const notifUrl = getNotificationUrl(item);
+  if (notifUrl) {
+    div.dataset.url = notifUrl;
+    // 우클릭 "새 탭에서 열기"(브라우저 기본 메뉴)가 동작하려면 실제 <a href>가
+    // 필요하다. 콘텐츠 뒤에 깔리는 투명 오버레이 링크를 둔다.
+    // - 우클릭: 브라우저 기본 컨텍스트 메뉴(새 탭/창에서 열기) 사용
+    // - 좌클릭: 기존 위임 핸들러(listElement.onclick)가 처리하므로 기본 이동은 막음
+    // - 가운데(휠) 클릭: auxclick 위임 핸들러가 처리
+    div.classList.add("has-link-overlay");
+    const overlay = document.createElement("a");
+    overlay.className = "notification-link-overlay";
+    overlay.href = notifUrl;
+    overlay.tabIndex = -1;
+    overlay.setAttribute("aria-hidden", "true");
+    overlay.addEventListener("click", (e) => {
+      // 좌클릭(수식키 없음)의 기본 페이지 이동만 막고, 위임 핸들러가 처리하도록 둔다.
+      // 우클릭(기본 메뉴), Ctrl/Cmd+클릭(새 탭)은 브라우저 네이티브 동작을 유지.
+      if (e.button === 0 && !e.ctrlKey && !e.metaKey) e.preventDefault();
+    });
+    div.appendChild(overlay);
+  }
 
   if (item.commentId) {
     div.dataset.commentId = item.commentId;
@@ -4051,6 +4338,12 @@ function createNotificationNode(
     contentTitle =
       item.channelName +
       `님이 19세 연령 제한을 ${item.adultMode ? "설정" : "해제"}했어요`;
+  } else if (item.type === "SUBSCRIPTION_GIFT_RECEIVED") {
+    contentType = makeSubscriberGiftSVG();
+    contentTitle = `${item.channelName} 채널 구독권을 선물 받았어요`;
+  } else if (item.type === "SUBSCRIPTION_GIFT_EXPIRING") {
+    contentType = makeSubscriberGiftSVG();
+    contentTitle = `${item.channelName} 채널 선물 구독권 만료 안내`;
   } else {
     contentType = bannerSVG; // "📢";
     contentTitle = "치지직 배너를 알려드려요";
@@ -4866,9 +5159,9 @@ function createNotificationNode(
       <a class="logpower-channel-link" href="https://chzzk.naver.com/${
         c.channelId
       }" target="_blank" rel="noopener">
-        <img class="logpower-channel-img" src="${
-          c.channelImageUrl || "../icon_128.png"
-        }" loading="lazy" alt="${c.channelName}">
+        <img class="logpower-channel-img" src="${normalizeChannelImageUrl(
+          c.channelImageUrl,
+        )}" loading="lazy" alt="${c.channelName}">
         <span class="logpower-channel-name" title="${c.channelName}">${
         c.channelName
       }</span>
@@ -5128,6 +5421,34 @@ function createNotificationNode(
     }
 
     messageDiv.appendChild(predictionWrapper);
+  } else if (
+    item.type === "SUBSCRIPTION_GIFT_RECEIVED" ||
+    item.type === "SUBSCRIPTION_GIFT_EXPIRING"
+  ) {
+    const wrap = document.createElement("div");
+    wrap.className = "subscription-gift-wrapper";
+
+    const main = document.createElement("div");
+    main.className = "subscription-gift-message";
+    main.textContent = item.content || "";
+    wrap.appendChild(main);
+
+    const meta = document.createElement("div");
+    meta.className = "subscription-gift-meta";
+
+    if (item.type === "SUBSCRIPTION_GIFT_RECEIVED") {
+      const month = Number(item.month || 0);
+      meta.textContent = `${makeSubscriptionGiftTierText(item.tierNo)}${
+        month > 0 ? ` / ${month}개월` : ""
+      }`;
+    } else {
+      meta.textContent = `만료일: ${formatFullTimestamp(
+        item.expireAt || item.nextPublishYmdt
+      )}`;
+    }
+
+    wrap.appendChild(meta);
+    messageDiv.appendChild(wrap);
   } else if (item.type === "LOUNGE") {
     const span = document.createElement("span");
     span.className = "lounge-board";
@@ -5387,6 +5708,7 @@ const SOUND_TYPES = [
   { key: "community", label: "커뮤니티" },
   { key: "lounge", label: "치지직 라운지" },
   { key: "banner", label: "배너" },
+  { key: "subscriptionGift", label: "구독권 선물" },
 ];
 
 const DEFAULT_SOUND_SETTINGS = {
@@ -5405,6 +5727,11 @@ const DEFAULT_SOUND_SETTINGS = {
   community: { enabled: true, file: "notification_11.mp3", volume: 0.4 },
   lounge: { enabled: true, file: "notification_17.mp3", volume: 0.3 },
   banner: { enabled: true, file: "notification_5.wav", volume: 0.35 },
+  subscriptionGift: {
+    enabled: true,
+    file: "notification_15.mp3",
+    volume: 0.35,
+  },
 };
 
 function clamp(v, min = 0, max = 1) {
@@ -5650,6 +5977,7 @@ async function buildRow({ key, label }, settings, soundOptions) {
 
   const volValue = document.createElement("span");
   volValue.textContent = `${vol.value * 100}%`;
+  volValue.className = "row-volume-value";
 
   function setVolTitle(el, container) {
     const v = clamp(el.value);
@@ -5686,13 +6014,18 @@ async function buildRow({ key, label }, settings, soundOptions) {
   });
 
   const div = document.createElement("div");
+  div.className = "row-sound-select";
   div.style.display = "flex";
   div.style.justifyContent = "center";
   div.style.width = "100%";
 
   div.append(sel, preview);
 
-  row.append(rowLabel, div, vol, volValue);
+  const volumeWrap = document.createElement("div");
+  volumeWrap.className = "row-volume";
+  volumeWrap.append(vol, volValue);
+
+  row.append(rowLabel, div, volumeWrap);
   return row;
 }
 

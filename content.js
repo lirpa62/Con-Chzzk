@@ -19,6 +19,246 @@
 })();
 
 /**
+ * === 구조 기반 DOM 셀렉터 헬퍼 ===
+ * 치지직이 의미있는 클래스명(live_chatting_input_donation__ 등)에서
+ * 빌드마다 바뀌는 난독화 클래스명(_donation_1xxwu_132 등)으로 전환했기 때문에,
+ * 클래스명 해시에 의존하지 않고 DOM 구조/속성/텍스트로 요소를 찾는다.
+ */
+window.__conchzzkDom = (() => {
+  const textOf = (el) => (el?.textContent || "").trim();
+
+  // 라이브 채팅 페이지는 새 메시지로 초당 수십~수백 번 DOM이 변한다.
+  // body subtree MutationObserver 콜백을 그대로 두면 매 변이마다
+  // 전체 document 스캔(querySelectorAll, cloneNode 등)이 돌아 CPU/메모리가
+  // 폭증하므로, 콜백을 트레일링 디바운스로 합쳐 호출 빈도를 제한한다.
+  const debounce = (fn, wait = 250) => {
+    let timer = null;
+    let scheduled = false;
+    const run = () => {
+      timer = null;
+      scheduled = false;
+      fn();
+    };
+    const debounced = () => {
+      if (scheduled) return; // 이미 예약됨 → 추가 변이는 무시(합치기)
+      scheduled = true;
+      timer = setTimeout(run, wait);
+    };
+    debounced.cancel = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      scheduled = false;
+    };
+    return debounced;
+  };
+
+  // 버튼의 "보이는" 텍스트. 접근성 전용 라벨(.blind, .sr-only 등)을 제외해서,
+  // <span class="blind">채널명</span>팔로잉 같은 구조에서도 "팔로잉"만 얻는다.
+  // 핫패스에서 호출되므로, 블라인드 라벨이 없으면 cloneNode 없이 바로 반환.
+  const visibleTextOf = (el) => {
+    if (!el) return "";
+    const blinds = el.querySelectorAll(".blind, .sr-only, [class*='blind']");
+    if (blinds.length === 0) return (el.textContent || "").trim();
+    const clone = el.cloneNode(true);
+    clone
+      .querySelectorAll(".blind, .sr-only, [class*='blind']")
+      .forEach((n) => n.remove());
+    return (clone.textContent || "").trim();
+  };
+
+  // "팔로잉"/"팔로우" 버튼인지 판별 (구독 선물 등 다른 버튼과 혼동 방지).
+  const isFollowButton = (b) => {
+    const t = visibleTextOf(b);
+    return t === "팔로잉" || t === "팔로우";
+  };
+
+  // 채팅 입력 영역 컨테이너 (textarea가 들어있는 입력 박스)
+  // 구버전: [class*=live_chatting_input_area__]
+  function findChatInputArea() {
+    const ta = document.querySelector(
+      'textarea[placeholder*="채팅"], aside textarea',
+    );
+    if (!ta) return null;
+    // textarea를 감싸면서 후원/채팅 버튼 영역(_tools)을 형제로 갖는 최상위 입력 박스
+    let node = ta.parentElement;
+    while (node && node !== document.body) {
+      // 입력 줄(_container)과 도구 줄(_tools)을 모두 자식으로 갖는 박스를 찾는다
+      const hasDonation = !!findDonationContainer(node);
+      if (hasDonation && node.contains(ta)) return node;
+      node = node.parentElement;
+    }
+    return ta.closest("aside") || ta.parentElement;
+  }
+
+  // "후원하기" 버튼을 품은 도구 줄(_tools) 안의 후원 컨테이너(_donation).
+  // 통나무 파워 뱃지가 append 되는 host.
+  // 구버전: [class*=live_chatting_input_donation__]
+  function findDonationContainer(root = document) {
+    // 1) "후원하기" 텍스트를 가진 버튼을 찾는다
+    const buttons = root.querySelectorAll("button");
+    for (const btn of buttons) {
+      if (textOf(btn).startsWith("후원하기")) {
+        // 후원하기 버튼과 후원 액션 버튼들을 감싸는 가장 가까운 div
+        const donation = btn.parentElement;
+        if (donation && donation.tagName === "DIV") return donation;
+        return btn.closest("div");
+      }
+    }
+    return null;
+  }
+
+  // 1시간 시청 보상(통나무 파워 배달) 팝업의 "받기" 버튼.
+  // 신버전 DOM: <div._container><button._button><span>...배달 완료!</span>
+  //              <svg._icon_power_>... 받기</button></div>
+  // 클래스명이 난독화되므로 텍스트/아이콘 구조로 식별하고, 구버전 클래스는 폴백.
+  function findPowerButton(root = document) {
+    // 1) 구버전 클래스 폴백
+    const legacy =
+      root.querySelector("[class*=live_chatting_power_button__]") ||
+      root.querySelector("[class*='_power_button_']");
+    if (legacy) return legacy;
+
+    // 2) 신버전: 보상 문구를 가진 버튼을 텍스트로 탐색
+    const buttons = root.querySelectorAll("button");
+    for (const btn of buttons) {
+      const t = textOf(btn);
+      const hasRewardText =
+        (t.includes("받기") &&
+          (t.includes("통나무 파워") || t.includes("배달"))) ||
+        t.includes("배달 완료");
+      const hasPowerIcon = !!btn.querySelector("[class*='_icon_power_']");
+      if (hasRewardText || (t.includes("받기") && hasPowerIcon)) {
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  // 채널명 텍스트 요소를 컨테이너 안에서 찾는다.
+  // 구버전: [class*='name_text__']  /  신버전: 말줄임 span(_text_dtc6c_2)
+  function findNameText(root) {
+    if (!root) return null;
+    return (
+      root.querySelector("[class*='name_text__']") ||
+      root.querySelector("[class*='_text_']") ||
+      null
+    );
+  }
+
+  // 한 카드/영역이 라이브 상태인지 (LIVE 뱃지 존재 여부)
+  // 구버전: [class*='thumbnail_badge_live__']  /  신버전: [class*='_badge_live_']
+  function hasLiveBadge(root) {
+    if (!root) return false;
+    return !!(
+      root.querySelector("[class*='thumbnail_badge_live__']") ||
+      root.querySelector("[class*='_badge_live_']")
+    );
+  }
+
+  // 팔로잉/알림/구독 버튼이 모인 액션 바를 찾는다.
+  // "팔로잉"(또는 "팔로우") 버튼과 "구독" 버튼을 형제로 갖는 컨테이너.
+  // 구버전: [class*='channel_profile_action__'] / [class*='video_information_control__']
+  function findActionBar(scope = document) {
+    const buttons = Array.from(scope.querySelectorAll("button"));
+    const followBtn = buttons.find(isFollowButton);
+    if (!followBtn) return null;
+    // 팔로우 버튼에서 위로 올라가며, 같은 컨테이너 안에 "구독" 버튼도 있는 박스를 찾는다
+    let node = followBtn.parentElement;
+    while (node && node !== document.body) {
+      const subscribe = Array.from(node.querySelectorAll("button")).some(
+        (b) => visibleTextOf(b) === "구독",
+      );
+      if (subscribe) return node;
+      node = node.parentElement;
+    }
+    // 구독 버튼이 없는 레이아웃이면 팔로우 버튼의 한 단계 위 컨테이너 사용
+    return followBtn.parentElement?.parentElement || followBtn.parentElement;
+  }
+
+  // 팔로잉 페이지의 채널 카드 목록을 찾는다.
+  // 카드 = 채널 링크(href="/{32hex}")와 "팔로잉" 버튼을 가진 항목.
+  // 구버전: [class*='channel_item_container__']
+  function findFollowingCards(scope = document) {
+    const anchors = Array.from(
+      scope.querySelectorAll('a[href^="/"]'),
+    ).filter((a) => /^\/[a-f0-9]{32}$/i.test(a.getAttribute("href") || ""));
+    const cards = new Set();
+    for (const a of anchors) {
+      // 채널 링크 + 팔로잉/알림 컨트롤을 함께 감싸는 "가장 작은" 카드 박스를 찾는다.
+      // 카드를 찾으면, 그 카드가 자신만의 팔로우 버튼을 갖는지(다른 카드까지
+      // 삼키지 않았는지) 확인하여 1개 카드만 정확히 포함하도록 한다.
+      let node = a.parentElement;
+      while (node && node !== document.body) {
+        const followBtns = Array.from(node.querySelectorAll("button")).filter(
+          isFollowButton,
+        );
+        // 팔로우 버튼을 포함하는 "가장 작은" 박스를 단일 채널 카드 후보로 본다.
+        if (followBtns.length >= 1) {
+          // 카드 내 모든 채널 링크(/{32hex} 또는 /live/{32hex})의 channelId 집합.
+          // 한 카드에는 썸네일/이름 등 같은 채널을 가리키는 링크가 여러 개 있으므로
+          // "서로 다른 채널 ID 개수"로 판단한다.
+          const ids = new Set();
+          node.querySelectorAll("a[href^='/']").forEach((x) => {
+            const m = (x.getAttribute("href") || "").match(
+              /^\/(?:live\/)?([a-f0-9]{32})/i,
+            );
+            if (m) ids.add(m[1].toLowerCase());
+          });
+          // 팔로우 버튼 1개 + 단일 채널만 포함 = 정확한 단일 카드
+          if (followBtns.length === 1 && ids.size <= 1) {
+            node.__conchzzkSeedAnchor = a;
+            cards.add(node);
+            break;
+          }
+          // 여러 채널/여러 팔로우 버튼을 삼킨 박스면 이 후보는 버린다.
+          break;
+        }
+        node = node.parentElement;
+      }
+    }
+    return Array.from(cards);
+  }
+
+  // 카드(또는 액션바) 안에서 북마크 버튼을 끼워넣을 컨트롤 영역을 찾는다.
+  function findControlInCard(card) {
+    const followBtn = Array.from(card.querySelectorAll("button")).find(
+      isFollowButton,
+    );
+    if (!followBtn) return card;
+    // 팔로우 버튼과 알림/구독 버튼을 함께 감싸는 컨트롤 박스
+    let node = followBtn.parentElement;
+    while (node && node !== card.parentElement && node !== document.body) {
+      const btnCount = node.querySelectorAll("button").length;
+      if (btnCount >= 2) return node;
+      node = node.parentElement;
+    }
+    return followBtn.parentElement || card;
+  }
+
+  // 팔로잉 페이지 상단의 탭 필터 바.
+  // 구버전: [class*='navigation_component_filter__']
+  function findFollowingFilterBar() {
+    const tab = document.querySelector('button[role="tab"]');
+    if (tab) return tab.closest('[role="tablist"]') || tab.parentElement;
+    return document.querySelector("[class*='navigation_component_filter__']");
+  }
+
+  return {
+    textOf,
+    debounce,
+    findChatInputArea,
+    findDonationContainer,
+    findPowerButton,
+    findNameText,
+    hasLiveBadge,
+    findActionBar,
+    findFollowingCards,
+    findControlInCard,
+    findFollowingFilterBar,
+  };
+})();
+
+/**
  * 팔로우 중인 채널 중 알림이 켜져 있는 모든 채널의 알림을 OFF
  */
 async function offAllNotifications() {
@@ -34,7 +274,7 @@ async function offAllNotifications() {
 
     if (!response.ok) {
       throw new Error(
-        `팔로우 목록을 가져오는데 실패했습니다: ${response.status}`
+        `팔로우 목록을 가져오는데 실패했습니다: ${response.status}`,
       );
     }
 
@@ -59,7 +299,7 @@ async function offAllNotifications() {
       console.log(
         `배치 ${Math.floor(i / BATCH_SIZE) + 1} 처리 중... (${i + 1} ~ ${
           i + batch.length
-        } / ${channelIds.length})`
+        } / ${channelIds.length})`,
       );
 
       const promises = batch.map((channelId) => {
@@ -75,7 +315,7 @@ async function offAllNotifications() {
 
       if (i + BATCH_SIZE < channelIds.length) {
         await new Promise((resolve) =>
-          setTimeout(resolve, DELAY_BETWEEN_BATCHES)
+          setTimeout(resolve, DELAY_BETWEEN_BATCHES),
         );
       }
     }
@@ -101,6 +341,30 @@ async function offAllNotifications() {
       // 이 응답을 보내면 popup.js는 content.js가 살아있다는 것을 알게 됩니다.
       sendResponse({ status: "ready" });
       return true; // 비동기 응답을 위해 true를 반환해야 합니다.
+    }
+
+    if (request.type === "CHZZK_PAGE_FETCH") {
+      (async () => {
+        try {
+          const res = await fetch(request.url, {
+            method: request.method || "GET",
+            headers: request.headers || undefined,
+            body: request.body,
+            credentials: "include",
+          });
+          const body = await res.text();
+          sendResponse({
+            ok: true,
+            status: res.status,
+            statusText: res.statusText,
+            headers: Array.from(res.headers.entries()),
+            body,
+          });
+        } catch (e) {
+          sendResponse({ ok: false, error: e?.message || String(e) });
+        }
+      })();
+      return true;
     }
 
     // 팝업으로부터 "모든 알림 끄기" 요청을 받았는지 확인
@@ -157,7 +421,7 @@ async function offAllNotifications() {
             claims, // 원본도 같이 보내주면 메시지 작성에 유용
             baseTotalAmount,
           },
-          () => void chrome.runtime.lastError // 응답이 없어도 콘솔 경고 방지
+          () => void chrome.runtime.lastError, // 응답이 없어도 콘솔 경고 방지
         );
       })();
 
@@ -191,7 +455,7 @@ async function offAllNotifications() {
 
   async function putLogPowerClaim(channelId, claimId) {
     await putWithRetry(
-      `${LOG_POWER_BASE}/${channelId}/log-power/claims/${claimId}`
+      `${LOG_POWER_BASE}/${channelId}/log-power/claims/${claimId}`,
     );
     return true;
   }
@@ -205,6 +469,32 @@ async function offAllNotifications() {
 
   const q = (sel, root = document) => root.querySelector(sel);
   const qa = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+  // 컨트롤 영역 안의 기존 버튼 클래스를 복제해서, 주입 버튼이 사이트 버튼과
+  // 동일한 스타일을 갖도록 한다. 치지직의 버튼 클래스명이 난독화되어 빌드마다
+  // 바뀌므로 하드코딩 대신 형제 버튼에서 그대로 가져온다.
+  function cloneSiblingButtonClass(scope) {
+    if (scope) {
+      // "팔로잉/팔로우" 버튼을 우선 복제 대상으로(아이콘 전용 버튼은 제외)
+      const buttons = Array.from(scope.querySelectorAll("button")).filter(
+        (b) => !b.classList.contains(BOOKMARK_BTN_CLASS),
+      );
+      const visibleText = (b) => {
+        const clone = b.cloneNode(true);
+        clone
+          .querySelectorAll(".blind, .sr-only, [class*='blind']")
+          .forEach((n) => n.remove());
+        return (clone.textContent || "").trim();
+      };
+      const preferred =
+        buttons.find((b) => {
+          const t = visibleText(b);
+          return t === "팔로잉" || t === "팔로우" || t === "구독";
+        }) || buttons[0];
+      if (preferred) return preferred.className;
+    }
+    return "";
+  }
 
   function makeAddBookmarkSVG() {
     return `<svg class="chzzk-bookmark-icon" width="24" height="24" style="margin-right: 3px" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -253,7 +543,6 @@ async function offAllNotifications() {
     style.id = "chzzk-bookmark-theme";
     style.textContent = `
     .${BOOKMARK_BTN_CLASS} svg.chzzk-bookmark-icon { transition: filter .2s ease; }
-    .theme_dark .${BOOKMARK_BTN_CLASS} svg.chzzk-bookmark-icon { filter: invert(1); }
   `;
     (document.head || document.documentElement).appendChild(style);
   }
@@ -291,24 +580,23 @@ async function offAllNotifications() {
     return null;
   }
 
-  function resolveChannelOnCard(card) {
-    const liveA = card.querySelector('a[href^="/live/"]');
-    if (liveA) {
-      const id = getChannelIdFromLiveHref(liveA.getAttribute("href"));
-      if (id) return { channelId: id, isLive: true };
+  // 카드 범위 내에서 이 채널의 대표 링크(채널 홈 또는 라이브)를 찾는다.
+  // 채널 홈 링크(/{32hex})를 우선하고, 없으면 /live/{id} 링크를 사용.
+  // 사이드바 등 외부 영역과 섞이지 않도록 반드시 card 내부에서만 탐색.
+  function findCardChannelAnchor(card) {
+    // findFollowingCards가 기록한 대표 앵커가 있으면 그대로 사용(가장 정확).
+    if (card.__conchzzkSeedAnchor && card.contains(card.__conchzzkSeedAnchor)) {
+      return card.__conchzzkSeedAnchor;
     }
-    const channelA =
-      card.querySelector("a[class*='channel_item_wrapper__'][href^='/']") ||
-      card.querySelector("a[class*='channel_item_thumbnail__'][href^='/']");
-    if (channelA) {
-      const id = getChannelIdFromHref(channelA.getAttribute("href"));
-      if (id)
-        return {
-          channelId: id,
-          isLive: !!card.querySelector("[class*='thumbnail_badge_live__']"),
-        };
-    }
-    return { channelId: null, isLive: false };
+    const anchors = Array.from(card.querySelectorAll("a[href^='/']"));
+    const homeA = anchors.find((a) =>
+      /^\/[a-f0-9]{32}$/i.test(a.getAttribute("href") || ""),
+    );
+    if (homeA) return homeA;
+    const liveA = anchors.find((a) =>
+      /^\/live\/[a-f0-9]{32}/i.test(a.getAttribute("href") || ""),
+    );
+    return liveA || null;
   }
 
   function getChannelIdFromPage() {
@@ -318,9 +606,7 @@ async function offAllNotifications() {
 
   // 채널 프로필 상단 액션 바에 북마크 버튼 주입
   function addBookmarkButtonToChannelProfilePage() {
-    const actionWrap = document.querySelector(
-      "[class*='channel_profile_action__']"
-    );
+    const actionWrap = window.__conchzzkDom.findActionBar();
     if (!actionWrap || actionWrap.getAttribute(ATTR_MARK)) return;
 
     const channelId = getChannelIdFromHref(location.href); // /{id} 에서 id 추출
@@ -328,13 +614,10 @@ async function offAllNotifications() {
 
     actionWrap.setAttribute(ATTR_MARK, "1");
 
-    // 버튼 클래스는 액션바의 기존 버튼과 동일한 스타일을 최대한 복제
-    const baseClass =
-      "button_container__x044H button_medium__r15mw button_capsule__tU-O- button_dark__cw8hT";
-
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = baseClass + " " + BOOKMARK_BTN_CLASS;
+    // 버튼 스타일은 액션바의 기존 버튼 클래스를 그대로 복제(난독화 클래스명 대응)
+    btn.className = cloneSiblingButtonClass(actionWrap) + " " + BOOKMARK_BTN_CLASS;
     btn.style.borderRadius = "17px";
     btn.style.marginRight = "5px";
     btn.innerHTML = `${makeAddBookmarkSVG()} 북마크`;
@@ -347,16 +630,19 @@ async function offAllNotifications() {
       btn.disabled = true;
 
       // 채널 이름/이미지 추출(여러 레이아웃 대비 다중 셀렉터)
+      // 채널명: 페이지 제목(h2/h1) 영역의 텍스트, 없으면 액션바 주변에서 탐색
+      const nameHost =
+        document.querySelector("h2") ||
+        document.querySelector("h1") ||
+        actionWrap.closest("div")?.parentElement;
       const nameEl =
-        document.querySelector(
-          "[class*='channel_profile_name__'] [class*='name_text__']"
-        ) ||
-        document.querySelector(
-          "[class*='channel_header_name__'] [class*='name_text__']"
-        );
+        window.__conchzzkDom.findNameText(nameHost) ||
+        window.__conchzzkDom.findNameText(document);
+      // 썸네일: 채널 ID 링크 내부 또는 페이지 상단의 프로필 이미지
       const imageEl =
-        document.querySelector("[class*='channel_profile_thumbnail__'] img") ||
-        document.querySelector("[class*='channel_header_thumbnail__'] img");
+        document.querySelector(`a[href*="${channelId}"] img`) ||
+        document.querySelector("[class*='_thumbnail_'] img") ||
+        document.querySelector("img");
 
       const channelName = nameEl ? nameEl.textContent.trim() : "";
       const image = imageEl ? imageEl.src : "";
@@ -405,7 +691,7 @@ async function offAllNotifications() {
 
   // ---------- Live page ----------
   function addBookmarkButtonToLivePage() {
-    const wrap = q("[class*='video_information_control__']");
+    const wrap = window.__conchzzkDom.findActionBar();
     if (!wrap || wrap.getAttribute(ATTR_MARK)) return;
     wrap.setAttribute(ATTR_MARK, "1");
 
@@ -418,21 +704,23 @@ async function offAllNotifications() {
     const addBookmarkIcon = makeAddBookmarkSVG();
 
     btn.type = "button";
-    btn.className =
-      "button_container__ppWwB button_secondary__Q03ET button_solid__ZZe8g button_large__oOJou button_font_bold__qEQfU " +
-      BOOKMARK_BTN_CLASS;
+    // 기존 액션바 버튼 스타일 복제(난독화 클래스명 대응)
+    btn.className = cloneSiblingButtonClass(wrap) + " " + BOOKMARK_BTN_CLASS;
     btn.innerHTML = `${addBookmarkIcon} 북마크`;
     btn.style.borderRadius = "17px";
 
     btn.addEventListener("click", async (e) => {
       e.preventDefault();
-      const nameEl = q(
-        "[class*='video_information_name__'] [class*='name_text__']"
-      );
+      // 채널명: 라이브 헤더의 채널명 텍스트
+      const nameLink = document.querySelector(`a[href*="${channelId}"]`);
+      const nameEl =
+        window.__conchzzkDom.findNameText(nameLink?.parentElement) ||
+        window.__conchzzkDom.findNameText(document.querySelector("h2")) ||
+        window.__conchzzkDom.findNameText(document);
       const channelName = nameEl ? nameEl.textContent.trim() : "";
-      const imgEl = q(
-        "[class*='video_information_thumbnail__'] img[class*='video_information_image__']"
-      );
+      const imgEl =
+        document.querySelector(`a[href*="${channelId}"] img`) ||
+        document.querySelector("[class*='_thumbnail_'] img");
       const image = imgEl ? imgEl.src : "";
       btn.disabled = true;
 
@@ -479,23 +767,19 @@ async function offAllNotifications() {
   function injectIntoFollowingCard(card) {
     if (!card || card.__bookmarkInjected) return;
 
-    const liveA = q('a[href^="/live/"]', card);
-    const channelA =
-      q("a[class*='channel_item_wrapper__'][href^='/']", card) ||
-      q("a[class*='channel_item_thumbnail__'][href^='/']", card);
-
-    const channelId = liveA
-      ? getChannelIdFromLiveHref(liveA.getAttribute("href"))
-      : channelA
-      ? getChannelIdFromHref(channelA.getAttribute("href"))
+    // 이 카드의 채널 앵커를 직접 찾아 channelId를 확정한다.
+    // 사이드바 등 다른 영역의 링크와 섞이지 않도록, 반드시 card 범위 내에서만 탐색.
+    const channelAnchor = findCardChannelAnchor(card);
+    const channelId = channelAnchor
+      ? channelAnchor.href.startsWith(location.origin + "/live/")
+        ? getChannelIdFromLiveHref(channelAnchor.getAttribute("href"))
+        : getChannelIdFromHref(channelAnchor.getAttribute("href"))
       : null;
 
     if (!channelId) return;
+    card.__conchzzkChannelId = channelId; // 클릭 시점에 재사용
 
-    const control =
-      q("[class*='channel_item_control__']", card) ||
-      q("[class*='channel_item_follow__']", card)?.parentElement ||
-      card;
+    const control = window.__conchzzkDom.findControlInCard(card);
 
     if (control.querySelector("." + BOOKMARK_BTN_CLASS)) return;
 
@@ -505,22 +789,21 @@ async function offAllNotifications() {
     const addBookmarkIcon = makeAddBookmarkSVG();
 
     btn.type = "button";
-    btn.className =
-      "button_container__x044H button_medium__r15mw button_capsule__tU-O- button_dark__cw8hT " +
-      BOOKMARK_BTN_CLASS;
+    // 카드 내 기존 버튼 스타일 복제(난독화 클래스명 대응)
+    btn.className = cloneSiblingButtonClass(control) + " " + BOOKMARK_BTN_CLASS;
     btn.innerHTML = `${addBookmarkIcon} 북마크`;
     btn.style.marginRight = "6px";
 
     btn.addEventListener("click", async (e) => {
       e.preventDefault();
 
-      const { channelId, isLive } = resolveChannelOnCard(card); // 클릭 시점 재계산
+      // 주입 시점에 확정한 이 카드의 channelId를 사용(다른 채널과 섞이지 않도록).
+      const channelId = card.__conchzzkChannelId;
       if (!channelId) return;
+      const isLive = window.__conchzzkDom.hasLiveBadge(card);
 
-      const nameEl = card.querySelector(
-        "[class*='channel_item_channel__'] [class*='name_text__']"
-      );
-      const imageEl = card.querySelector("img[class*='channel_item_image__']");
+      const nameEl = window.__conchzzkDom.findNameText(card);
+      const imageEl = card.querySelector("img");
       const payload = {
         channelId,
         name: nameEl ? nameEl.textContent.trim() : "",
@@ -566,18 +849,7 @@ async function offAllNotifications() {
   }
 
   function findFollowingFilter() {
-    const candidates = [
-      "[class*='navigation_component_filter__']",
-      ".navigation_component_filter__xnJPq",
-    ];
-    for (const s of candidates) {
-      const el = document.querySelector(s);
-      if (el) return el;
-    }
-    // fallback: 탭 버튼 중 하나의 부모를 찾아본다
-    const tb = document.querySelector('button[role="tab"]');
-    if (tb) return tb.closest("div") || tb.parentElement;
-    return null;
+    return window.__conchzzkDom.findFollowingFilterBar();
   }
 
   async function addGlobalNotifKillButton() {
@@ -601,8 +873,10 @@ async function offAllNotifications() {
 
     const btn = document.createElement("button");
     btn.type = "button";
+    // 필터 바의 기존 탭 버튼 스타일을 복제(난독화 클래스명 대응)
+    const tabBtn = filter.querySelector('button[role="tab"]');
     btn.className =
-      "chzzk-kill-all-btn button_tab_item__PmbXE button_tab_solid__3yph7 button_tab_small__ym+kK button_tab_bold__edn1k";
+      "chzzk-kill-all-btn" + (tabBtn ? " " + tabBtn.className : "");
     btn.textContent = "모든 알림 끄기";
     Object.assign(btn.style, {
       marginLeft: "5px",
@@ -644,8 +918,9 @@ async function offAllNotifications() {
     }, 100);
 
     // 2) 필터 컨테이너가 아직 없다면, waitForSelectorOnce로 나타나는 즉시 주입
+    //    탭 바는 role="tablist"로 식별(난독화 클래스명 대응)
     waitForSelectorOnce(
-      "[class*='navigation_component_filter__']",
+      '[role="tablist"]',
       (filter) => {
         // 필터를 찾으면 재시도 루프 대신 즉시 주입
         addGlobalNotifKillButton();
@@ -673,12 +948,12 @@ async function offAllNotifications() {
                 // URL 파싱 오류 등은 조용히 무시
               }
             },
-            true // 'true' (캡처링 단계)
+            true, // 'true' (캡처링 단계)
           );
         }
       },
       document,
-      30000
+      30000,
     );
   }
 
@@ -693,15 +968,13 @@ async function offAllNotifications() {
       .querySelectorAll("[data-chzzk-bookmark-injected]")
       .forEach((n) => n.removeAttribute("data-chzzk-bookmark-injected"));
 
-    // 카드에 달아둔 플래그도 초기화
-    document
-      .querySelectorAll('[class*="channel_item_container__"]')
-      .forEach((el) => {
-        try {
-          delete el.__bookmarkInjected;
-          delete el.__bookmarkObserved;
-        } catch {}
-      });
+    // 카드에 달아둔 플래그도 초기화 (구조 기반으로 카드 탐색)
+    window.__conchzzkDom.findFollowingCards().forEach((el) => {
+      try {
+        delete el.__bookmarkInjected;
+        delete el.__bookmarkObserved;
+      } catch {}
+    });
   }
 
   let livePageObserver = null;
@@ -731,7 +1004,7 @@ async function offAllNotifications() {
     selector,
     onFound,
     root = document,
-    timeout = 30000
+    timeout = 30000,
   ) {
     const el = root.querySelector(selector);
     if (el) {
@@ -762,12 +1035,15 @@ async function offAllNotifications() {
     // 2. '넓은 화면' 토글 등으로 요소가 DOM에서 제거되었다가
     //    다시 추가되는 상황을 지속적으로 감지하기 위해
     //    영구적인 MutationObserver를 생성
+    // addBookmarkButtonToLivePage는 findActionBar(전체 button 스캔 + cloneNode)를
+    // 호출하므로, 채팅 고빈도 변이마다 실행되지 않도록 디바운스로 합친다.
+    const debouncedInject = window.__conchzzkDom.debounce(
+      () => addBookmarkButtonToLivePage(),
+      400,
+    );
     livePageObserver = new MutationObserver(() => {
-      // DOM에 변경이 생길 때마다 버튼 주입을 "시도"
-      // addBookmarkButtonToLivePage 함수 내부에는
-      // 이미 주입되었는지 확인하는 로직(ATTR_MARK)이 있으므로
-      // 여러 번 호출되어도 안전
-      addBookmarkButtonToLivePage();
+      // DOM 변경 시 버튼 주입 "시도"(ATTR_MARK로 중복 주입 방지되어 안전)
+      debouncedInject();
     });
 
     // 3. body 전체의 변경 사항을 감시
@@ -784,9 +1060,34 @@ async function offAllNotifications() {
 
   function observeProfilePage() {
     disconnectObservers();
-    waitForSelectorOnce("[class*='channel_profile_action__']", () => {
-      addBookmarkButtonToChannelProfilePage();
+    // 액션 바(팔로잉/구독 버튼 영역)는 클래스명이 난독화되어 구조 기반으로 탐색.
+    // 나타나는 즉시 1회 주입.
+    waitForConditionOnce(
+      () => window.__conchzzkDom.findActionBar(),
+      () => addBookmarkButtonToChannelProfilePage(),
+    );
+  }
+
+  // 콜백이 truthy 값을 반환할 때까지 DOM 변화를 관찰하다가 1회 실행.
+  function waitForConditionOnce(check, onFound, root = document, timeout = 30000) {
+    const found = check();
+    if (found) {
+      onFound(found);
+      return () => {};
+    }
+    const mo = new MutationObserver((muts, obs) => {
+      const n = check();
+      if (n) {
+        obs.disconnect();
+        onFound(n);
+      }
     });
+    mo.observe(root, { childList: true, subtree: true });
+    const to = setTimeout(() => mo.disconnect(), timeout);
+    return () => {
+      clearTimeout(to);
+      mo.disconnect();
+    };
   }
 
   // ---- Following 페이지: 목록 변화만 관찰 + 가시 카드에만 주입 ----
@@ -803,61 +1104,48 @@ async function offAllNotifications() {
           cardIO.unobserve(e.target);
         });
       },
-      { root: null, rootMargin: "200px 0px", threshold: 0.01 }
+      { root: null, rootMargin: "200px 0px", threshold: 0.01 },
     );
   }
 
   function observeFollowingPage() {
     disconnectObservers();
     ensureCardIO();
-    // 최초 DOM이 뜨면, 카드들을 관찰만 하고 즉시 주입하지 않음
-    waitForSelectorOnce("ul[class*='component_list__']", (list) => {
-      const scanVisible = () => {
-        const cards = new Set();
-        document
-          .querySelectorAll("li[class*='component_item__']")
-          .forEach((li) => {
-            const card = li.querySelector(
-              "[class*='channel_item_container__']"
-            );
-            if (card && !card.__bookmarkObserved) {
-              card.__bookmarkObserved = true;
-              cardIO.observe(card);
-              try {
-                injectIntoFollowingCard(card);
-              } catch (e) {
-                /* 무시 */
-              }
-              cards.add(card);
+    // 목록(ul[role=list] 또는 첫 카드의 ul 조상)이 뜨면 카드들을 관찰.
+    // 카드는 구조 기반(findFollowingCards)으로 탐색하여 난독화 클래스명에 대응.
+    waitForConditionOnce(
+      () => {
+        const cards = window.__conchzzkDom.findFollowingCards();
+        if (!cards.length) return null;
+        // 카드들의 공통 ul 조상을 관찰 대상으로 사용
+        return cards[0].closest("ul") || cards[0].parentElement;
+      },
+      (list) => {
+        const scanVisible = () => {
+          window.__conchzzkDom.findFollowingCards().forEach((card) => {
+            if (card.__bookmarkObserved) return;
+            card.__bookmarkObserved = true;
+            cardIO.observe(card);
+            try {
+              injectIntoFollowingCard(card); // 즉시 주입 시도
+            } catch (e) {
+              /* 무시 */
             }
           });
-        document
-          .querySelectorAll("[class*='channel_item_container__']")
-          .forEach((el) => {
-            if (!el.__bookmarkObserved) {
-              el.__bookmarkObserved = true;
-              cardIO.observe(el);
-
-              try {
-                injectIntoFollowingCard(el); // 즉시 주입 시도
-              } catch (e) {
-                /* 무시 */
-              }
-            }
+        };
+        scanVisible(); // 초기 1회
+        let ticking = false;
+        followingPageObserver = new MutationObserver(() => {
+          if (ticking) return;
+          ticking = true;
+          requestAnimationFrame(() => {
+            ticking = false;
+            scanVisible();
           });
-      };
-      scanVisible(); // 초기 1회
-      let ticking = false;
-      followingPageObserver = new MutationObserver(() => {
-        if (ticking) return;
-        ticking = true;
-        requestAnimationFrame(() => {
-          ticking = false;
-          scanVisible();
         });
-      });
-      followingPageObserver.observe(list, { childList: true, subtree: true });
-    });
+        followingPageObserver.observe(list, { childList: true, subtree: true });
+      },
+    );
   }
 
   function hookHistory() {
@@ -881,9 +1169,14 @@ async function offAllNotifications() {
 
   // SPA 네비게이션을 감지하는 더 견고한 옵저버
   function observeNavigation() {
+    // URL 변경 감지는 history 패치 + 4초 인터벌로도 처리되므로,
+    // body subtree 변이마다 실행하지 않고 디바운스로 합쳐도 충분하다.
+    const debouncedCheck = window.__conchzzkDom.debounce(
+      () => triggerIfUrlChanged(),
+      300,
+    );
     const observer = new MutationObserver(() => {
-      // DOM이 변경될 때마다 URL이 바뀌었는지 확인
-      triggerIfUrlChanged();
+      debouncedCheck();
     });
 
     // body 전체의 자식 노드 변경(페이지 전환)을 감지
@@ -931,6 +1224,31 @@ async function offAllNotifications() {
 
 let popupCreateRetryTimer = null;
 let popupLayerEscHandler = null;
+const LOGPOWER_POPUP_LIMIT_KEY = "logpowerPopupTopLimit";
+const LOGPOWER_POPUP_DEFAULT_LIMIT = 5;
+
+function clampLogPowerPopupLimit(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return LOGPOWER_POPUP_DEFAULT_LIMIT;
+  return Math.min(99, Math.max(5, Math.floor(n)));
+}
+
+function getStoredLogPowerPopupLimit(fallback = LOGPOWER_POPUP_DEFAULT_LIMIT) {
+  return new Promise((resolve) => {
+    chrome.storage.local.get(
+      { [LOGPOWER_POPUP_LIMIT_KEY]: fallback },
+      (data) => {
+        resolve(clampLogPowerPopupLimit(data[LOGPOWER_POPUP_LIMIT_KEY]));
+      },
+    );
+  });
+}
+
+function setStoredLogPowerPopupLimit(value) {
+  chrome.storage.local.set({
+    [LOGPOWER_POPUP_LIMIT_KEY]: clampLogPowerPopupLimit(value),
+  });
+}
 
 /**
  * 팝업에 필요한 스타일시트를 페이지에 주입하는 함수.
@@ -958,7 +1276,7 @@ function injectPopupStyles() {
 function showLogPowerBalancesPopup(limit = Infinity) {
   // 1. 이미 다른 팝업이 열려있으면 닫고 함수 종료
   const existPopup = document.querySelector(
-    ".chzzk_power_popup_layer, .live_chatting_popup_donation_layer__sQ9nX"
+    ".chzzk_power_popup_layer, .live_chatting_popup_donation_layer__sQ9nX",
   );
   if (existPopup) {
     if (existPopup.parentNode) {
@@ -983,9 +1301,11 @@ function showLogPowerBalancesPopup(limit = Infinity) {
 
   // 3. 팝업 생성을 시도하는 내부 함수 (DOM이 준비될 때까지 재시도)
   (function tryCreatePopup() {
-    const chatContainer = document.querySelector(
-      'aside[class^="live_chatting_container__"]'
-    );
+    const chatContainer =
+      document.querySelector('aside[class^="live_chatting_container__"]') ||
+      document.querySelector("#aside-chatting") ||
+      window.__conchzzkDom.findChatInputArea()?.closest("aside") ||
+      window.__conchzzkDom.findDonationContainer();
     // 채팅창 UI가 아직 없으면 2초 후 재시도
     if (!chatContainer) {
       popupCreateRetryTimer = setTimeout(tryCreatePopup, 2000);
@@ -1051,44 +1371,41 @@ function showLogPowerBalancesPopup(limit = Infinity) {
     window.addEventListener("keydown", popupLayerEscHandler);
 
     // --- API 호출 및 데이터 렌더링 ---
-    fetch("https://api.chzzk.naver.com/service/v1/log-power/balances", {
-      credentials: "include",
-    })
-      .then((res) => res.json())
-      .then((data) => {
+    const fallbackLimit =
+      limit === Infinity ? LOGPOWER_POPUP_DEFAULT_LIMIT : limit;
+    Promise.all([
+      fetch("https://api.chzzk.naver.com/service/v1/log-power/balances", {
+        credentials: "include",
+      }).then((res) => res.json()),
+      getStoredLogPowerPopupLimit(fallbackLimit),
+    ])
+      .then(([data, initialLimit]) => {
         loading.remove();
         const arr = data?.content?.data || [];
 
         const sorted = arr.sort((a, b) => b.amount - a.amount);
 
-        const limitedData = sorted.slice(0, limit);
-
         const totalPower = sorted.reduce((sum, x) => sum + x.amount, 0);
-        const totalLimitedDataLogPower = limitedData.reduce(
-          (sum, x) => sum + x.amount,
-          0
-        );
 
         const table = document.createElement("div");
         table.className = "chzzk_power_popup_table";
         const defaultImg =
           "https://ssl.pstatic.net/cmstatic/nng/img/img_anonymous_square_gray_opacity2x.png?type=f120_120_na";
 
-        let limitNotice = "";
-        if (limit !== Infinity && sorted.length > limit) {
-          limitNotice = `<div class="logpower-limit-notice">상위 ${limit}개 채널만 표시합니다.</div>`;
-        }
+        let currentLimit = initialLimit;
+        refreshBtn.onclick = () => {
+          removePopup();
+          showLogPowerBalancesPopup(currentLimit);
+        };
 
-        table.innerHTML = `
-                <div class="total-logpower">전체 통나무 파워 합계 <span><svg width="18" height="18" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" class="live_chatting_popup_my_profile_icon_power__laD+4"><mask id="mask0_4502_4387" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16" style="mask-type: alpha;"><path d="M6.79453 2.43359C7.09254 2.43374 7.36838 2.58075 7.53476 2.82161L7.59921 2.93099L8.91692 5.56641H5.98333L5.82643 5.25326L5.06796 3.73568C4.76891 3.13737 5.20381 2.43379 5.87265 2.43359H6.79453Z" fill="currentColor"></path><path fill-rule="evenodd" clip-rule="evenodd" d="M12.1484 4.43359C13.0053 4.43359 13.6561 5.0624 14.0599 5.80273C14.4754 6.5645 14.7148 7.57802 14.7148 8.66667C14.7148 9.75531 14.4754 10.7688 14.0599 11.5306C13.6561 12.2709 13.0053 12.8997 12.1484 12.8997H4C3.14314 12.8997 2.49236 12.2709 2.08854 11.5306C1.67304 10.7688 1.43359 9.75531 1.43359 8.66667C1.43359 7.57802 1.67304 6.5645 2.08854 5.80273C2.49236 5.0624 3.14314 4.43359 4 4.43359H12.1484ZM4 5.56641C3.75232 5.56641 3.40334 5.75848 3.08333 6.34505C2.77498 6.91036 2.56641 7.73027 2.56641 8.66667C2.56641 9.60306 2.77498 10.423 3.08333 10.9883C3.40334 11.5749 3.75232 11.7669 4 11.7669C4.24767 11.7669 4.59666 11.5749 4.91667 10.9883C5.22502 10.423 5.43359 9.60306 5.43359 8.66667C5.43359 7.73027 5.22502 6.91036 4.91667 6.34505C4.59666 5.75848 4.24767 5.56641 4 5.56641ZM6.52604 9.43359C6.48364 9.83162 6.40829 10.2124 6.30404 10.5664H11.6667L11.7246 10.5638C12.0104 10.5348 12.2331 10.2934 12.2331 10C12.2331 9.7066 12.0104 9.46522 11.7246 9.4362L11.6667 9.43359H6.52604ZM6.28385 6.70052C6.39253 7.05354 6.47186 7.43444 6.51823 7.83333H7.33333L7.39128 7.83073C7.67694 7.80172 7.89962 7.56022 7.89974 7.26693C7.89974 6.97353 7.67701 6.73215 7.39128 6.70312L7.33333 6.70052H6.28385ZM9.60026 6.70052C9.2873 6.70052 9.0332 6.95397 9.0332 7.26693C9.03333 7.57978 9.28738 7.83333 9.60026 7.83333H13.5228C13.4637 7.41061 13.3619 7.02765 13.2298 6.70052H9.60026Z" fill="currentColor"></path><path d="M5.43359 8.66667C5.43359 7.73027 5.22502 6.91036 4.91667 6.34505C4.59666 5.75848 4.24767 5.56641 4 5.56641C3.75232 5.56641 3.40334 5.75848 3.08333 6.34505C2.77498 6.91036 2.56641 7.73027 2.56641 8.66667C2.56641 9.60306 2.77498 10.423 3.08333 10.9883C3.40334 11.5749 3.75232 11.7669 4 11.7669C4.24767 11.7669 4.59666 11.5749 4.91667 10.9883C5.22502 10.423 5.43359 9.60306 5.43359 8.66667ZM6.56641 8.66667C6.56641 9.75531 6.32696 10.7688 5.91146 11.5306C5.50764 12.2709 4.85686 12.8997 4 12.8997C3.14314 12.8997 2.49236 12.2709 2.08854 11.5306C1.67304 10.7688 1.43359 9.75531 1.43359 8.66667C1.43359 7.57802 1.67304 6.5645 2.08854 5.80273C2.49236 5.0624 3.14314 4.43359 4 4.43359C4.85686 4.43359 5.50764 5.0624 5.91146 5.80273C6.32696 6.5645 6.56641 7.57802 6.56641 8.66667Z" fill="currentColor"></path><path d="M4.66667 8.66667C4.66667 9.40305 4.36819 10 4 10C3.63181 10 3.33333 9.40305 3.33333 8.66667C3.33333 7.93029 3.63181 7.33333 4 7.33333C4.36819 7.33333 4.66667 7.93029 4.66667 8.66667Z" fill="currentColor"></path></mask><g mask="url(#mask0_4502_4387)"><rect width="15.9998" height="16" fill="currentColor"></rect></g></svg> ${totalPower.toLocaleString()}</span></div>
-                <div class="total-logpower">TOP 5 통나무 파워 합계 <span><svg width="18" height="18" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" class="live_chatting_popup_my_profile_icon_power__laD+4"><mask id="mask0_4502_4387" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16" style="mask-type: alpha;"><path d="M6.79453 2.43359C7.09254 2.43374 7.36838 2.58075 7.53476 2.82161L7.59921 2.93099L8.91692 5.56641H5.98333L5.82643 5.25326L5.06796 3.73568C4.76891 3.13737 5.20381 2.43379 5.87265 2.43359H6.79453Z" fill="currentColor"></path><path fill-rule="evenodd" clip-rule="evenodd" d="M12.1484 4.43359C13.0053 4.43359 13.6561 5.0624 14.0599 5.80273C14.4754 6.5645 14.7148 7.57802 14.7148 8.66667C14.7148 9.75531 14.4754 10.7688 14.0599 11.5306C13.6561 12.2709 13.0053 12.8997 12.1484 12.8997H4C3.14314 12.8997 2.49236 12.2709 2.08854 11.5306C1.67304 10.7688 1.43359 9.75531 1.43359 8.66667C1.43359 7.57802 1.67304 6.5645 2.08854 5.80273C2.49236 5.0624 3.14314 4.43359 4 4.43359H12.1484ZM4 5.56641C3.75232 5.56641 3.40334 5.75848 3.08333 6.34505C2.77498 6.91036 2.56641 7.73027 2.56641 8.66667C2.56641 9.60306 2.77498 10.423 3.08333 10.9883C3.40334 11.5749 3.75232 11.7669 4 11.7669C4.24767 11.7669 4.59666 11.5749 4.91667 10.9883C5.22502 10.423 5.43359 9.60306 5.43359 8.66667C5.43359 7.73027 5.22502 6.91036 4.91667 6.34505C4.59666 5.75848 4.24767 5.56641 4 5.56641ZM6.52604 9.43359C6.48364 9.83162 6.40829 10.2124 6.30404 10.5664H11.6667L11.7246 10.5638C12.0104 10.5348 12.2331 10.2934 12.2331 10C12.2331 9.7066 12.0104 9.46522 11.7246 9.4362L11.6667 9.43359H6.52604ZM6.28385 6.70052C6.39253 7.05354 6.47186 7.43444 6.51823 7.83333H7.33333L7.39128 7.83073C7.67694 7.80172 7.89962 7.56022 7.89974 7.26693C7.89974 6.97353 7.67701 6.73215 7.39128 6.70312L7.33333 6.70052H6.28385ZM9.60026 6.70052C9.2873 6.70052 9.0332 6.95397 9.0332 7.26693C9.03333 7.57978 9.28738 7.83333 9.60026 7.83333H13.5228C13.4637 7.41061 13.3619 7.02765 13.2298 6.70052H9.60026Z" fill="currentColor"></path><path d="M5.43359 8.66667C5.43359 7.73027 5.22502 6.91036 4.91667 6.34505C4.59666 5.75848 4.24767 5.56641 4 5.56641C3.75232 5.56641 3.40334 5.75848 3.08333 6.34505C2.77498 6.91036 2.56641 7.73027 2.56641 8.66667C2.56641 9.60306 2.77498 10.423 3.08333 10.9883C3.40334 11.5749 3.75232 11.7669 4 11.7669C4.24767 11.7669 4.59666 11.5749 4.91667 10.9883C5.22502 10.423 5.43359 9.60306 5.43359 8.66667ZM6.56641 8.66667C6.56641 9.75531 6.32696 10.7688 5.91146 11.5306C5.50764 12.2709 4.85686 12.8997 4 12.8997C3.14314 12.8997 2.49236 12.2709 2.08854 11.5306C1.67304 10.7688 1.43359 9.75531 1.43359 8.66667C1.43359 7.57802 1.67304 6.5645 2.08854 5.80273C2.49236 5.0624 3.14314 4.43359 4 4.43359C4.85686 4.43359 5.50764 5.0624 5.91146 5.80273C6.32696 6.5645 6.56641 7.57802 6.56641 8.66667Z" fill="currentColor"></path><path d="M4.66667 8.66667C4.66667 9.40305 4.36819 10 4 10C3.63181 10 3.33333 9.40305 3.33333 8.66667C3.33333 7.93029 3.63181 7.33333 4 7.33333C4.36819 7.33333 4.66667 7.93029 4.66667 8.66667Z" fill="currentColor"></path></mask><g mask="url(#mask0_4502_4387)"><rect width="15.9998" height="16" fill="currentColor"></rect></g></svg> ${totalLimitedDataLogPower.toLocaleString()}</span></div>
-                <div class="channel-logpower"><a href="https://game.naver.com/profile#channel_power" target="_blank">채널별 통나무 파워</a></div>
-                ${limitNotice}
-                <div class="logpower-info">100 파워 이상 보유한 채널만 표시합니다.<br>비활성화된 채널은 회색으로 표시됩니다.</div>
-                <div class="channel-logpower-table">
-                    ${limitedData
-                      .map(
-                        (x, i) => `
+        const getLimitedData = () => sorted.slice(0, currentLimit);
+        const getLimitedTotal = () =>
+          getLimitedData().reduce((sum, x) => sum + x.amount, 0);
+
+        const renderLogPowerRows = (rows) =>
+          rows
+            .map(
+              (x, i) => `
                         <div class="logpower-row">
                             <div>
                                 <span style="color:${
@@ -1102,15 +1419,15 @@ function showLogPowerBalancesPopup(limit = Infinity) {
                                 <img src="${
                                   x.channelImageUrl || defaultImg
                                 }" alt="${
-                          x.channelName
-                        }-logpower" style="opacity:${x.active ? "1" : "0.5"};">
+                                  x.channelName
+                                }-logpower" style="opacity:${x.active ? "1" : "0.5"};">
                                 <span style="color:${
                                   x.active ? "inherit" : "#666"
                                 };" title="${x.channelName}">
                                     ${x.channelName}
                                     ${
                                       x.verifiedMark
-                                        ? `<img src='https://ssl.pstatic.net/static/nng/glive/resource/p/static/media/icon_official.a53d1555f8f4796d7862.png' alt='인증' style='width:16px;height:16px;vertical-align:middle;margin-left:2px;'>`
+                                        ? `<img src='https://ssl.pstatic.net/static/nng/glive/image/icon_official_mark.png' alt='인증' style='width:16px;height:16px;vertical-align:middle;margin-left:2px;'>`
                                         : ""
                                     }
                                 </span>
@@ -1120,11 +1437,120 @@ function showLogPowerBalancesPopup(limit = Infinity) {
                               x.active ? "inherit" : "#666"
                             };">${x.amount.toLocaleString()}</span>
                         </div>
-                    `
-                      )
-                      .join("")}
+                    `,
+            )
+            .join("");
+
+        function setPowerValue(el, amount) {
+          const icon = el.querySelector("svg");
+          const children = [
+            document.createTextNode(` ${amount.toLocaleString()}`),
+          ];
+          if (icon) {
+            children.unshift(icon.cloneNode(true));
+          }
+          el.replaceChildren(...children);
+        }
+
+        table.innerHTML = `
+                <div class="total-logpower">전체 통나무 파워 합계 <span><svg width="18" height="18" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" class="live_chatting_popup_my_profile_icon_power__laD+4"><mask id="mask0_4502_4387" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16" style="mask-type: alpha;"><path d="M6.79453 2.43359C7.09254 2.43374 7.36838 2.58075 7.53476 2.82161L7.59921 2.93099L8.91692 5.56641H5.98333L5.82643 5.25326L5.06796 3.73568C4.76891 3.13737 5.20381 2.43379 5.87265 2.43359H6.79453Z" fill="currentColor"></path><path fill-rule="evenodd" clip-rule="evenodd" d="M12.1484 4.43359C13.0053 4.43359 13.6561 5.0624 14.0599 5.80273C14.4754 6.5645 14.7148 7.57802 14.7148 8.66667C14.7148 9.75531 14.4754 10.7688 14.0599 11.5306C13.6561 12.2709 13.0053 12.8997 12.1484 12.8997H4C3.14314 12.8997 2.49236 12.2709 2.08854 11.5306C1.67304 10.7688 1.43359 9.75531 1.43359 8.66667C1.43359 7.57802 1.67304 6.5645 2.08854 5.80273C2.49236 5.0624 3.14314 4.43359 4 4.43359H12.1484ZM4 5.56641C3.75232 5.56641 3.40334 5.75848 3.08333 6.34505C2.77498 6.91036 2.56641 7.73027 2.56641 8.66667C2.56641 9.60306 2.77498 10.423 3.08333 10.9883C3.40334 11.5749 3.75232 11.7669 4 11.7669C4.24767 11.7669 4.59666 11.5749 4.91667 10.9883C5.22502 10.423 5.43359 9.60306 5.43359 8.66667C5.43359 7.73027 5.22502 6.91036 4.91667 6.34505C4.59666 5.75848 4.24767 5.56641 4 5.56641ZM6.52604 9.43359C6.48364 9.83162 6.40829 10.2124 6.30404 10.5664H11.6667L11.7246 10.5638C12.0104 10.5348 12.2331 10.2934 12.2331 10C12.2331 9.7066 12.0104 9.46522 11.7246 9.4362L11.6667 9.43359H6.52604ZM6.28385 6.70052C6.39253 7.05354 6.47186 7.43444 6.51823 7.83333H7.33333L7.39128 7.83073C7.67694 7.80172 7.89962 7.56022 7.89974 7.26693C7.89974 6.97353 7.67701 6.73215 7.39128 6.70312L7.33333 6.70052H6.28385ZM9.60026 6.70052C9.2873 6.70052 9.0332 6.95397 9.0332 7.26693C9.03333 7.57978 9.28738 7.83333 9.60026 7.83333H13.5228C13.4637 7.41061 13.3619 7.02765 13.2298 6.70052H9.60026Z" fill="currentColor"></path><path d="M5.43359 8.66667C5.43359 7.73027 5.22502 6.91036 4.91667 6.34505C4.59666 5.75848 4.24767 5.56641 4 5.56641C3.75232 5.56641 3.40334 5.75848 3.08333 6.34505C2.77498 6.91036 2.56641 7.73027 2.56641 8.66667C2.56641 9.60306 2.77498 10.423 3.08333 10.9883C3.40334 11.5749 3.75232 11.7669 4 11.7669C4.24767 11.7669 4.59666 11.5749 4.91667 10.9883C5.22502 10.423 5.43359 9.60306 5.43359 8.66667ZM6.56641 8.66667C6.56641 9.75531 6.32696 10.7688 5.91146 11.5306C5.50764 12.2709 4.85686 12.8997 4 12.8997C3.14314 12.8997 2.49236 12.2709 2.08854 11.5306C1.67304 10.7688 1.43359 9.75531 1.43359 8.66667C1.43359 7.57802 1.67304 6.5645 2.08854 5.80273C2.49236 5.0624 3.14314 4.43359 4 4.43359C4.85686 4.43359 5.50764 5.0624 5.91146 5.80273C6.32696 6.5645 6.56641 7.57802 6.56641 8.66667Z" fill="currentColor"></path><path d="M4.66667 8.66667C4.66667 9.40305 4.36819 10 4 10C3.63181 10 3.33333 9.40305 3.33333 8.66667C3.33333 7.93029 3.63181 7.33333 4 7.33333C4.36819 7.33333 4.66667 7.93029 4.66667 8.66667Z" fill="currentColor"></path></mask><g mask="url(#mask0_4502_4387)"><rect width="15.9998" height="16" fill="currentColor"></rect></g></svg> ${totalPower.toLocaleString()}</span></div>
+                <div class="total-logpower logpower-top-total">TOP 5 통나무 파워 합계 <span><svg width="18" height="18" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" class="live_chatting_popup_my_profile_icon_power__laD+4"><mask id="mask0_4502_4387" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16" style="mask-type: alpha;"><path d="M6.79453 2.43359C7.09254 2.43374 7.36838 2.58075 7.53476 2.82161L7.59921 2.93099L8.91692 5.56641H5.98333L5.82643 5.25326L5.06796 3.73568C4.76891 3.13737 5.20381 2.43379 5.87265 2.43359H6.79453Z" fill="currentColor"></path><path fill-rule="evenodd" clip-rule="evenodd" d="M12.1484 4.43359C13.0053 4.43359 13.6561 5.0624 14.0599 5.80273C14.4754 6.5645 14.7148 7.57802 14.7148 8.66667C14.7148 9.75531 14.4754 10.7688 14.0599 11.5306C13.6561 12.2709 13.0053 12.8997 12.1484 12.8997H4C3.14314 12.8997 2.49236 12.2709 2.08854 11.5306C1.67304 10.7688 1.43359 9.75531 1.43359 8.66667C1.43359 7.57802 1.67304 6.5645 2.08854 5.80273C2.49236 5.0624 3.14314 4.43359 4 4.43359H12.1484ZM4 5.56641C3.75232 5.56641 3.40334 5.75848 3.08333 6.34505C2.77498 6.91036 2.56641 7.73027 2.56641 8.66667C2.56641 9.60306 2.77498 10.423 3.08333 10.9883C3.40334 11.5749 3.75232 11.7669 4 11.7669C4.24767 11.7669 4.59666 11.5749 4.91667 10.9883C5.22502 10.423 5.43359 9.60306 5.43359 8.66667C5.43359 7.73027 5.22502 6.91036 4.91667 6.34505C4.59666 5.75848 4.24767 5.56641 4 5.56641ZM6.52604 9.43359C6.48364 9.83162 6.40829 10.2124 6.30404 10.5664H11.6667L11.7246 10.5638C12.0104 10.5348 12.2331 10.2934 12.2331 10C12.2331 9.7066 12.0104 9.46522 11.7246 9.4362L11.6667 9.43359H6.52604ZM6.28385 6.70052C6.39253 7.05354 6.47186 7.43444 6.51823 7.83333H7.33333L7.39128 7.83073C7.67694 7.80172 7.89962 7.56022 7.89974 7.26693C7.89974 6.97353 7.67701 6.73215 7.39128 6.70312L7.33333 6.70052H6.28385ZM9.60026 6.70052C9.2873 6.70052 9.0332 6.95397 9.0332 7.26693C9.03333 7.57978 9.28738 7.83333 9.60026 7.83333H13.5228C13.4637 7.41061 13.3619 7.02765 13.2298 6.70052H9.60026Z" fill="currentColor"></path><path d="M5.43359 8.66667C5.43359 7.73027 5.22502 6.91036 4.91667 6.34505C4.59666 5.75848 4.24767 5.56641 4 5.56641C3.75232 5.56641 3.40334 5.75848 3.08333 6.34505C2.77498 6.91036 2.56641 7.73027 2.56641 8.66667C2.56641 9.60306 2.77498 10.423 3.08333 10.9883C3.40334 11.5749 3.75232 11.7669 4 11.7669C4.24767 11.7669 4.59666 11.5749 4.91667 10.9883C5.22502 10.423 5.43359 9.60306 5.43359 8.66667ZM6.56641 8.66667C6.56641 9.75531 6.32696 10.7688 5.91146 11.5306C5.50764 12.2709 4.85686 12.8997 4 12.8997C3.14314 12.8997 2.49236 12.2709 2.08854 11.5306C1.67304 10.7688 1.43359 9.75531 1.43359 8.66667C1.43359 7.57802 1.67304 6.5645 2.08854 5.80273C2.49236 5.0624 3.14314 4.43359 4 4.43359C4.85686 4.43359 5.50764 5.0624 5.91146 5.80273C6.32696 6.5645 6.56641 7.57802 6.56641 8.66667Z" fill="currentColor"></path><path d="M4.66667 8.66667C4.66667 9.40305 4.36819 10 4 10C3.63181 10 3.33333 9.40305 3.33333 8.66667C3.33333 7.93029 3.63181 7.33333 4 7.33333C4.36819 7.33333 4.66667 7.93029 4.66667 8.66667Z" fill="currentColor"></path></mask><g mask="url(#mask0_4502_4387)"><rect width="15.9998" height="16" fill="currentColor"></rect></g></svg> ${getLimitedTotal().toLocaleString()}</span></div>
+                <div class="channel-logpower"><a href="https://game.naver.com/profile#channel_power" target="_blank">채널별 통나무 파워</a></div>
+                <div class="logpower-limit-notice"></div>
+                <div class="logpower-info">100 파워 이상 보유한 채널만 표시합니다.<br>비활성화된 채널은 회색으로 표시됩니다.</div>
+                <div class="channel-logpower-table">
+                    ${renderLogPowerRows(getLimitedData())}
                 </div>`;
-        table.querySelector(".channel-logpower").appendChild(refreshBtn);
+        const channelLogPower = table.querySelector(".channel-logpower");
+        const limitNoticeEl = table.querySelector(".logpower-limit-notice");
+        const logPowerInfo = table.querySelector(".logpower-info");
+        const rowsContainer = table.querySelector(".channel-logpower-table");
+        const topTotal = table.querySelector(".logpower-top-total");
+        const topTotalValue = topTotal.querySelector("span");
+
+        const metaControlWrap = document.createElement("div");
+        metaControlWrap.className = "logpower-meta-control-wrap";
+
+        const metaWrap = document.createElement("div");
+        metaWrap.className = "logpower-meta-wrap";
+
+        const limitControl = document.createElement("label");
+        limitControl.className = "logpower-limit-control";
+        limitControl.textContent = "TOP";
+
+        const limitStepper = document.createElement("div");
+        limitStepper.className = "logpower-limit-stepper";
+
+        const decrementBtn = document.createElement("button");
+        decrementBtn.className = "logpower-limit-step-button";
+        decrementBtn.type = "button";
+        decrementBtn.setAttribute("aria-label", "표시 개수 줄이기");
+        decrementBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M5.25 7.75L10 12.5L14.75 7.75" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+        const limitInput = document.createElement("input");
+        limitInput.type = "number";
+        limitInput.min = "5";
+        limitInput.max = "99";
+        limitInput.step = "1";
+        limitInput.value = String(currentLimit);
+        limitInput.setAttribute("aria-label", "통나무 파워 표시 개수");
+
+        const incrementBtn = document.createElement("button");
+        incrementBtn.className = "logpower-limit-step-button";
+        incrementBtn.type = "button";
+        incrementBtn.setAttribute("aria-label", "표시 개수 늘리기");
+        incrementBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M5.25 12.25L10 7.5L14.75 12.25" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+        const limitSpinner = document.createElement("div");
+        limitSpinner.className = "logpower-limit-spinner";
+        limitSpinner.append(incrementBtn, decrementBtn);
+        limitStepper.append(limitInput, limitSpinner);
+        limitControl.appendChild(limitStepper);
+        channelLogPower.appendChild(refreshBtn);
+        metaWrap.append(channelLogPower, limitNoticeEl, logPowerInfo);
+        metaControlWrap.append(metaWrap, limitControl);
+        rowsContainer.before(metaControlWrap);
+
+        function updateLimitedView(
+          nextLimit,
+          syncInput = true,
+          persist = false,
+        ) {
+          currentLimit = clampLogPowerPopupLimit(nextLimit);
+          if (syncInput) {
+            limitInput.value = String(currentLimit);
+          }
+          if (persist) {
+            setStoredLogPowerPopupLimit(currentLimit);
+          }
+          decrementBtn.disabled = currentLimit <= 5;
+          incrementBtn.disabled = currentLimit >= 99;
+
+          const limitedData = getLimitedData();
+          topTotal.firstChild.textContent = `TOP ${currentLimit} 통나무 파워 합계 `;
+          setPowerValue(topTotalValue, getLimitedTotal());
+          limitNoticeEl.textContent =
+            sorted.length > currentLimit
+              ? `상위 ${currentLimit}개 채널만 표시합니다.`
+              : `표시 가능한 ${limitedData.length}개 채널을 모두 표시합니다.`;
+          rowsContainer.innerHTML = renderLogPowerRows(limitedData);
+        }
+
+        limitInput.addEventListener("input", () => {
+          if (limitInput.value === "") return;
+          updateLimitedView(limitInput.value, false, true);
+        });
+        limitInput.addEventListener("change", () => {
+          updateLimitedView(limitInput.value, true, true);
+        });
+        decrementBtn.addEventListener("click", () => {
+          updateLimitedView(currentLimit - 1, true, true);
+        });
+        incrementBtn.addEventListener("click", () => {
+          updateLimitedView(currentLimit + 1, true, true);
+        });
+
+        updateLimitedView(currentLimit);
         popupContainer.appendChild(table);
       })
       .catch((err) => {
@@ -1145,7 +1571,8 @@ function showLogPowerBalancesPopup(limit = Infinity) {
 
 // === LIVE PAGE: 현재 채널 통나무 파워 뱃지 주입 ===
 (() => {
-  const CONTAINER_SEL = "[class*=live_chatting_input_donation__]";
+  // 통나무 파워 뱃지가 붙는 후원 컨테이너. 구조 기반으로 탐색.
+  const findContainer = () => window.__conchzzkDom.findDonationContainer();
   const BADGE_ID = "conchzzk-live-logpower";
   let mo = null;
   let isConChzzkInsertion = false;
@@ -1153,8 +1580,34 @@ function showLogPowerBalancesPopup(limit = Infinity) {
   let lastFetchedAt = 0;
   let lastRenderedHref = null; // URL 변경 감지를 위해 마지막으로 렌더링된 URL 저장
   let lastHrefForPolling = location.href;
+  const LOGPOWER_REFRESH_MIN_MS = 30_000;
+  const LOGPOWER_REFRESH_DEFAULT_MS = 60_000;
+  const LOGPOWER_REFRESH_MAX_MS = 120_000;
+  let logPowerRefreshMs = LOGPOWER_REFRESH_DEFAULT_MS;
+  let logPowerFetchSuccessStreak = 0;
 
   const KR = (n) => (Number(n) || 0).toLocaleString("ko-KR");
+  const formatCompactPower = (value) => {
+    const n = Number(value) || 0;
+    if (n < 10_000) return KR(n);
+
+    const units = [
+      { value: 100_000_000, suffix: "억" },
+      { value: 10_000, suffix: "만" },
+    ];
+    const unit = units.find((x) => n >= x.value);
+    const scaled = n / unit.value;
+    const digits = 1;
+    const factor = 10;
+    const display = Math.floor(scaled * factor) / factor;
+    return `${display.toFixed(digits).replace(/\.0$/, "")}${unit.suffix}`;
+  };
+  const formatTimer = (ms) => {
+    const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes}:${String(seconds).padStart(2, "0")}`;
+  };
   const now = () => Date.now();
   const extractChannelId = () => {
     const m = location.href.match(/\/live\/([a-f0-9]{32})/i);
@@ -1163,17 +1616,58 @@ function showLogPowerBalancesPopup(limit = Infinity) {
 
   const DISP_KEY = "isLogPowerDisplayPaused";
   let displayPaused = false;
+  let watchHourTimerChannelId = null;
+  let watchHourTimerEndsAt = 0;
+  let watchHourTimerInterval = null;
+  let watchHourClaimedLabelTimer = null;
+  let watchHourRestoreChannelId = null;
+  let watchHourRestoreInFlight = false;
+  let watchRewardTrackingChannelId = null;
+  let watchRewardTrackingInFlight = false;
+  let watchRewardStatusRestoreChannelId = null;
+  let watchRewardStatusRestoreInFlight = false;
 
   function removeBadge() {
     const b = document.getElementById(BADGE_ID);
     if (b && b.parentNode) b.parentNode.removeChild(b);
   }
 
+  function markLogPowerFetchSuccess() {
+    logPowerFetchSuccessStreak += 1;
+    if (
+      logPowerFetchSuccessStreak >= 2 &&
+      logPowerRefreshMs > LOGPOWER_REFRESH_MIN_MS
+    ) {
+      logPowerRefreshMs = Math.max(
+        LOGPOWER_REFRESH_MIN_MS,
+        logPowerRefreshMs - 15_000,
+      );
+      logPowerFetchSuccessStreak = 0;
+    }
+  }
+
+  function markLogPowerFetchFailure(error) {
+    logPowerFetchSuccessStreak = 0;
+    const message = String(error || "").toLowerCase();
+    const shouldBackoff =
+      message.includes("429") ||
+      message.includes("408") ||
+      message.includes("425") ||
+      /\b5\d\d\b/.test(message);
+    const nextRefreshMs = shouldBackoff
+      ? logPowerRefreshMs * 2
+      : logPowerRefreshMs + 30_000;
+    logPowerRefreshMs = Math.min(
+      LOGPOWER_REFRESH_MAX_MS,
+      Math.max(LOGPOWER_REFRESH_DEFAULT_MS, nextRefreshMs),
+    );
+  }
+
   async function fetchChannelLogPower() {
-    // 60초 캐시 + URL이 동일할 때만 캐시 사용
+    // 적응형 캐시 + URL이 동일할 때만 캐시 사용
     if (
       cachedAmount != null &&
-      now() - lastFetchedAt < 60_000 &&
+      now() - lastFetchedAt < logPowerRefreshMs &&
       location.href === lastRenderedHref
     ) {
       return cachedAmount;
@@ -1187,20 +1681,25 @@ function showLogPowerBalancesPopup(limit = Infinity) {
         .sendMessage({ type: "GET_CHANNEL_LOG_POWER", channelId })
         .catch(() => null);
 
-      if (!res?.success) return null;
+      if (!res?.success) {
+        markLogPowerFetchFailure(res?.error);
+        return cachedAmount;
+      }
 
       const amt = Number(res.content?.amount) || 0;
       cachedAmount = amt;
       lastFetchedAt = now();
       lastRenderedHref = location.href; // 캐시와 함께 현재 URL 저장
+      markLogPowerFetchSuccess();
       return amt;
     } catch (error) {
-      if (error.message.includes("Extension context invalidated")) {
+      markLogPowerFetchFailure(error?.message || error);
+      if (String(error?.message || "").includes("Extension context invalidated")) {
         console.log(
-          "확장 프로그램이 업데이트되어 이전 content script의 활동을 중지합니다. 페이지를 새로고침하세요."
+          "확장 프로그램이 업데이트되어 이전 content script의 활동을 중지합니다. 페이지를 새로고침하세요.",
         );
       }
-      return null;
+      return cachedAmount;
     }
   }
 
@@ -1229,10 +1728,19 @@ function showLogPowerBalancesPopup(limit = Infinity) {
 
   function upsertBadge(parentEl) {
     let badge = document.getElementById(BADGE_ID);
-    const needsInsert =
-      !badge ||
-      !badge.isConnected ||
-      parentEl.lastElementChild?.id !== BADGE_ID;
+
+    // 이미 존재하는 배지는 "재생성"하지 않고 위치만 보정한다.
+    // (재생성하면 거대한 SVG innerHTML 파싱이 반복되어 DOM/메모리가 누적됨)
+    if (badge && badge.isConnected) {
+      if (parentEl.lastElementChild?.id !== BADGE_ID) {
+        isConChzzkInsertion = true;
+        parentEl.appendChild(badge); // 이동(중복 생성 없음)
+        queueMicrotask(() => (isConChzzkInsertion = false));
+      }
+      return badge;
+    }
+
+    const needsInsert = !badge || !badge.isConnected;
 
     if (needsInsert) {
       isConChzzkInsertion = true;
@@ -1240,7 +1748,7 @@ function showLogPowerBalancesPopup(limit = Infinity) {
       badge.id = BADGE_ID;
 
       badge.innerHTML =
-        '<svg width="20" height="20" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" class="live_chatting_popup_my_profile_icon_power__laD+4"><mask id="mask0_4502_4387" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16" style="mask-type: alpha;"><path d="M6.79453 2.43359C7.09254 2.43374 7.36838 2.58075 7.53476 2.82161L7.59921 2.93099L8.91692 5.56641H5.98333L5.82643 5.25326L5.06796 3.73568C4.76891 3.13737 5.20381 2.43379 5.87265 2.43359H6.79453Z" fill="currentColor"></path><path fill-rule="evenodd" clip-rule="evenodd" d="M12.1484 4.43359C13.0053 4.43359 13.6561 5.0624 14.0599 5.80273C14.4754 6.5645 14.7148 7.57802 14.7148 8.66667C14.7148 9.75531 14.4754 10.7688 14.0599 11.5306C13.6561 12.2709 13.0053 12.8997 12.1484 12.8997H4C3.14314 12.8997 2.49236 12.2709 2.08854 11.5306C1.67304 10.7688 1.43359 9.75531 1.43359 8.66667C1.43359 7.57802 1.67304 6.5645 2.08854 5.80273C2.49236 5.0624 3.14314 4.43359 4 4.43359H12.1484ZM4 5.56641C3.75232 5.56641 3.40334 5.75848 3.08333 6.34505C2.77498 6.91036 2.56641 7.73027 2.56641 8.66667C2.56641 9.60306 2.77498 10.423 3.08333 10.9883C3.40334 11.5749 3.75232 11.7669 4 11.7669C4.24767 11.7669 4.59666 11.5749 4.91667 10.9883C5.22502 10.423 5.43359 9.60306 5.43359 8.66667C5.43359 7.73027 5.22502 6.91036 4.91667 6.34505C4.59666 5.75848 4.24767 5.56641 4 5.56641ZM6.52604 9.43359C6.48364 9.83162 6.40829 10.2124 6.30404 10.5664H11.6667L11.7246 10.5638C12.0104 10.5348 12.2331 10.2934 12.2331 10C12.2331 9.7066 12.0104 9.46522 11.7246 9.4362L11.6667 9.43359H6.52604ZM6.28385 6.70052C6.39253 7.05354 6.47186 7.43444 6.51823 7.83333H7.33333L7.39128 7.83073C7.67694 7.80172 7.89962 7.56022 7.89974 7.26693C7.89974 6.97353 7.67701 6.73215 7.39128 6.70312L7.33333 6.70052H6.28385ZM9.60026 6.70052C9.2873 6.70052 9.0332 6.95397 9.0332 7.26693C9.03333 7.57978 9.28738 7.83333 9.60026 7.83333H13.5228C13.4637 7.41061 13.3619 7.02765 13.2298 6.70052H9.60026Z" fill="currentColor"></path><path d="M5.43359 8.66667C5.43359 7.73027 5.22502 6.91036 4.91667 6.34505C4.59666 5.75848 4.24767 5.56641 4 5.56641C3.75232 5.56641 3.40334 5.75848 3.08333 6.34505C2.77498 6.91036 2.56641 7.73027 2.56641 8.66667C2.56641 9.60306 2.77498 10.423 3.08333 10.9883C3.40334 11.5749 3.75232 11.7669 4 11.7669C4.24767 11.7669 4.59666 11.5749 4.91667 10.9883C5.22502 10.423 5.43359 9.60306 5.43359 8.66667ZM6.56641 8.66667C6.56641 9.75531 6.32696 10.7688 5.91146 11.5306C5.50764 12.2709 4.85686 12.8997 4 12.8997C3.14314 12.8997 2.49236 12.2709 2.08854 11.5306C1.67304 10.7688 1.43359 9.75531 1.43359 8.66667C1.43359 7.57802 1.67304 6.5645 2.08854 5.80273C2.49236 5.0624 3.14314 4.43359 4 4.43359C4.85686 4.43359 5.50764 5.0624 5.91146 5.80273C6.32696 6.5645 6.56641 7.57802 6.56641 8.66667Z" fill="currentColor"></path><path d="M4.66667 8.66667C4.66667 9.40305 4.36819 10 4 10C3.63181 10 3.33333 9.40305 3.33333 8.66667C3.33333 7.93029 3.63181 7.33333 4 7.33333C4.36819 7.33333 4.66667 7.93029 4.66667 8.66667Z" fill="currentColor"></path></mask><g mask="url(#mask0_4502_4387)"><rect width="15.9998" height="16" fill="currentColor"></rect></g></svg> <b class="conchzzk-logpower-text" style="font-size:12px">-</b>';
+        '<svg width="14" height="14" style="margin-right: auto;" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" class="live_chatting_popup_my_profile_icon_power__laD+4"><mask id="mask0_4502_4387" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16" style="mask-type: alpha;"><path d="M6.79453 2.43359C7.09254 2.43374 7.36838 2.58075 7.53476 2.82161L7.59921 2.93099L8.91692 5.56641H5.98333L5.82643 5.25326L5.06796 3.73568C4.76891 3.13737 5.20381 2.43379 5.87265 2.43359H6.79453Z" fill="currentColor"></path><path fill-rule="evenodd" clip-rule="evenodd" d="M12.1484 4.43359C13.0053 4.43359 13.6561 5.0624 14.0599 5.80273C14.4754 6.5645 14.7148 7.57802 14.7148 8.66667C14.7148 9.75531 14.4754 10.7688 14.0599 11.5306C13.6561 12.2709 13.0053 12.8997 12.1484 12.8997H4C3.14314 12.8997 2.49236 12.2709 2.08854 11.5306C1.67304 10.7688 1.43359 9.75531 1.43359 8.66667C1.43359 7.57802 1.67304 6.5645 2.08854 5.80273C2.49236 5.0624 3.14314 4.43359 4 4.43359H12.1484ZM4 5.56641C3.75232 5.56641 3.40334 5.75848 3.08333 6.34505C2.77498 6.91036 2.56641 7.73027 2.56641 8.66667C2.56641 9.60306 2.77498 10.423 3.08333 10.9883C3.40334 11.5749 3.75232 11.7669 4 11.7669C4.24767 11.7669 4.59666 11.5749 4.91667 10.9883C5.22502 10.423 5.43359 9.60306 5.43359 8.66667C5.43359 7.73027 5.22502 6.91036 4.91667 6.34505C4.59666 5.75848 4.24767 5.56641 4 5.56641ZM6.52604 9.43359C6.48364 9.83162 6.40829 10.2124 6.30404 10.5664H11.6667L11.7246 10.5638C12.0104 10.5348 12.2331 10.2934 12.2331 10C12.2331 9.7066 12.0104 9.46522 11.7246 9.4362L11.6667 9.43359H6.52604ZM6.28385 6.70052C6.39253 7.05354 6.47186 7.43444 6.51823 7.83333H7.33333L7.39128 7.83073C7.67694 7.80172 7.89962 7.56022 7.89974 7.26693C7.89974 6.97353 7.67701 6.73215 7.39128 6.70312L7.33333 6.70052H6.28385ZM9.60026 6.70052C9.2873 6.70052 9.0332 6.95397 9.0332 7.26693C9.03333 7.57978 9.28738 7.83333 9.60026 7.83333H13.5228C13.4637 7.41061 13.3619 7.02765 13.2298 6.70052H9.60026Z" fill="currentColor"></path><path d="M5.43359 8.66667C5.43359 7.73027 5.22502 6.91036 4.91667 6.34505C4.59666 5.75848 4.24767 5.56641 4 5.56641C3.75232 5.56641 3.40334 5.75848 3.08333 6.34505C2.77498 6.91036 2.56641 7.73027 2.56641 8.66667C2.56641 9.60306 2.77498 10.423 3.08333 10.9883C3.40334 11.5749 3.75232 11.7669 4 11.7669C4.24767 11.7669 4.59666 11.5749 4.91667 10.9883C5.22502 10.423 5.43359 9.60306 5.43359 8.66667ZM6.56641 8.66667C6.56641 9.75531 6.32696 10.7688 5.91146 11.5306C5.50764 12.2709 4.85686 12.8997 4 12.8997C3.14314 12.8997 2.49236 12.2709 2.08854 11.5306C1.67304 10.7688 1.43359 9.75531 1.43359 8.66667C1.43359 7.57802 1.67304 6.5645 2.08854 5.80273C2.49236 5.0624 3.14314 4.43359 4 4.43359C4.85686 4.43359 5.50764 5.0624 5.91146 5.80273C6.32696 6.5645 6.56641 7.57802 6.56641 8.66667Z" fill="currentColor"></path><path d="M4.66667 8.66667C4.66667 9.40305 4.36819 10 4 10C3.63181 10 3.33333 9.40305 3.33333 8.66667C3.33333 7.93029 3.63181 7.33333 4 7.33333C4.36819 7.33333 4.66667 7.93029 4.66667 8.66667Z" fill="currentColor"></path></mask><g mask="url(#mask0_4502_4387)"><rect width="15.9998" height="16" fill="currentColor"></rect></g></svg> <b class="conchzzk-logpower-text">-</b><span class="conchzzk-logpower-progress" hidden><svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3.25a6.75 6.75 0 1 0 0 13.5 6.75 6.75 0 0 0 0-13.5Z" stroke="currentColor" stroke-width="1.7"/><path d="M10 6.6v3.8l2.55 1.55" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>적립 중</span></span><span class="conchzzk-logpower-timer" hidden><svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3.25a6.75 6.75 0 1 0 0 13.5 6.75 6.75 0 0 0 0-13.5Z" stroke="currentColor" stroke-width="1.7"/><path d="M10 6.6v3.8l2.55 1.55" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="conchzzk-logpower-claimed" hidden>획득</span><span class="conchzzk-logpower-time">60:00</span></span>';
 
       badge.onclick = function (e) {
         e.preventDefault();
@@ -1251,13 +1759,13 @@ function showLogPowerBalancesPopup(limit = Infinity) {
 
           switch (action) {
             case "popup":
-              showLogPowerBalancesPopup(5); // 5개만 보여주는 함수 호출
+              showLogPowerBalancesPopup();
               break;
             case "navigate":
               // 통나무 파워 페이지로 이동
               window.open(
                 "https://game.naver.com/profile#channel_power",
-                "_blank"
+                "_blank",
               );
               break;
             case "none":
@@ -1276,6 +1784,252 @@ function showLogPowerBalancesPopup(limit = Infinity) {
     return badge;
   }
 
+  function isBadgeMutation(mutation) {
+    const badge = document.getElementById(BADGE_ID);
+    if (!badge) return false;
+
+    if (badge.contains(mutation.target)) return true;
+
+    const nodes = [...mutation.addedNodes, ...mutation.removedNodes];
+    return nodes.some((node) => node === badge || badge.contains(node));
+  }
+
+  function updateAmountText(badge, amount) {
+    const el = badge?.querySelector(".conchzzk-logpower-text");
+    if (!el) return;
+
+    const txt = formatCompactPower(amount);
+    if (el.textContent !== txt) el.textContent = txt;
+    el.title = KR(amount);
+  }
+
+  function setTimerVisible(badge, visible) {
+    const timer = badge?.querySelector(".conchzzk-logpower-timer");
+    if (timer) timer.hidden = !visible;
+  }
+
+  function setTimerCountdownVisible(badge, visible) {
+    const timer = badge?.querySelector(".conchzzk-logpower-timer");
+    const timeEl = timer?.querySelector(".conchzzk-logpower-time");
+    const iconEl = timer?.querySelector("svg");
+    if (timeEl) timeEl.hidden = !visible;
+    if (iconEl) iconEl.hidden = !visible;
+  }
+
+  function setWatchRewardProgressVisible(badge, visible) {
+    const progress = badge?.querySelector(".conchzzk-logpower-progress");
+    if (progress) progress.hidden = !visible;
+  }
+
+  function findChatProfileUrl(channelId) {
+    if (!channelId || typeof performance?.getEntriesByType !== "function") {
+      return "";
+    }
+
+    const entries = performance
+      .getEntriesByType("resource")
+      .map((entry) => entry.name)
+      .reverse();
+
+    for (const name of entries) {
+      try {
+        const url = new URL(name);
+        if (
+          url.origin !== "https://comm-api.game.naver.com" ||
+          !url.pathname.includes("/profile") ||
+          url.searchParams.get("streamingChannelId") !== channelId ||
+          url.searchParams.get("chatType") !== "STREAMING"
+        ) {
+          continue;
+        }
+        return url.toString();
+      } catch (_) {}
+    }
+    return "";
+  }
+
+  function applyWatchRewardStatus(status) {
+    if (!status?.channelId) return;
+
+    const here = extractChannelId();
+    if (!here || here !== status.channelId) return;
+
+    const active = !!status.active;
+    const badge = document.getElementById(BADGE_ID);
+    const hourTimerVisible =
+      watchHourTimerChannelId === status.channelId &&
+      watchHourTimerEndsAt > Date.now();
+    setWatchRewardProgressVisible(badge, active && !hourTimerVisible);
+  }
+
+  function stopLogPowerLiveIndicators(channelId) {
+    const here = extractChannelId();
+    if (!channelId || !here || here !== channelId) return;
+
+    watchHourTimerChannelId = null;
+    watchHourTimerEndsAt = 0;
+    watchHourRestoreChannelId = channelId;
+    watchRewardTrackingChannelId = channelId;
+    watchRewardStatusRestoreChannelId = channelId;
+
+    if (watchHourTimerInterval) {
+      clearInterval(watchHourTimerInterval);
+      watchHourTimerInterval = null;
+    }
+    if (watchHourClaimedLabelTimer) {
+      clearTimeout(watchHourClaimedLabelTimer);
+      watchHourClaimedLabelTimer = null;
+    }
+
+    const badge = document.getElementById(BADGE_ID);
+    setTimerVisible(badge, false);
+    setWatchRewardProgressVisible(badge, false);
+    const claimedEl = badge?.querySelector(".conchzzk-logpower-claimed");
+    if (claimedEl) claimedEl.hidden = true;
+    setTimerCountdownVisible(badge, true);
+  }
+
+  function resetLogPowerDisplayRestoreState() {
+    watchHourRestoreChannelId = null;
+    watchRewardTrackingChannelId = null;
+    watchRewardStatusRestoreChannelId = null;
+  }
+
+  function renderWatchHourTimer() {
+    if (!watchHourTimerEndsAt) return;
+
+    const badge = document.getElementById(BADGE_ID);
+    const remaining = watchHourTimerEndsAt - Date.now();
+    if (remaining <= 0) {
+      watchHourTimerChannelId = null;
+      watchHourTimerEndsAt = 0;
+      if (watchHourTimerInterval) {
+        clearInterval(watchHourTimerInterval);
+        watchHourTimerInterval = null;
+      }
+      setTimerVisible(badge, false);
+      return;
+    }
+    if (!badge) return;
+
+    const here = extractChannelId();
+    if (here !== watchHourTimerChannelId) {
+      setTimerVisible(badge, false);
+      return;
+    }
+
+    const timeEl = badge.querySelector(".conchzzk-logpower-time");
+    if (timeEl) timeEl.textContent = formatTimer(remaining);
+    setTimerVisible(badge, true);
+    const claimedEl = badge.querySelector(".conchzzk-logpower-claimed");
+    setTimerCountdownVisible(badge, !claimedEl || claimedEl.hidden);
+    setWatchRewardProgressVisible(badge, false);
+  }
+
+  function startWatchHourTimer(
+    channelId,
+    startedAt = Date.now(),
+    { endsAt = startedAt + 60 * 60 * 1000, showClaimed = true } = {},
+  ) {
+    if (!channelId) return;
+
+    watchHourTimerChannelId = channelId;
+    watchHourTimerEndsAt = endsAt;
+    watchHourRestoreChannelId = channelId;
+
+    const host = findContainer();
+    if (host && !displayPaused && showClaimed) {
+      const badge = upsertBadge(host);
+      const claimedEl = badge.querySelector(".conchzzk-logpower-claimed");
+      if (claimedEl) {
+        claimedEl.hidden = false;
+        if (watchHourClaimedLabelTimer) {
+          clearTimeout(watchHourClaimedLabelTimer);
+        }
+        watchHourClaimedLabelTimer = setTimeout(() => {
+          claimedEl.hidden = true;
+          renderWatchHourTimer();
+          watchHourClaimedLabelTimer = null;
+        }, 5000);
+      }
+    }
+
+    setWatchRewardProgressVisible(document.getElementById(BADGE_ID), false);
+    if (watchHourTimerInterval) clearInterval(watchHourTimerInterval);
+    renderWatchHourTimer();
+    watchHourTimerInterval = setInterval(renderWatchHourTimer, 1000);
+  }
+
+  async function startWatchRewardTracking(initialAmount) {
+    const channelId = extractChannelId();
+    if (!channelId || !Number.isFinite(Number(initialAmount))) return;
+    if (watchRewardTrackingInFlight) return;
+    if (watchRewardTrackingChannelId === channelId) return;
+
+    watchRewardTrackingInFlight = true;
+    try {
+      const res = await chrome.runtime
+        .sendMessage({
+          type: "START_LOG_POWER_WATCH_REWARD_TRACKING",
+          channelId,
+          initialAmount: Number(initialAmount),
+          profileUrl: findChatProfileUrl(channelId),
+        })
+        .catch(() => null);
+      watchRewardTrackingChannelId = channelId;
+      if (res?.status) applyWatchRewardStatus(res.status);
+    } finally {
+      watchRewardTrackingInFlight = false;
+    }
+  }
+
+  async function restoreWatchRewardStatus() {
+    const channelId = extractChannelId();
+    if (!channelId || watchRewardStatusRestoreInFlight) return;
+    if (watchRewardStatusRestoreChannelId === channelId) return;
+
+    watchRewardStatusRestoreInFlight = true;
+    watchRewardStatusRestoreChannelId = channelId;
+    try {
+      const res = await chrome.runtime
+        .sendMessage({
+          type: "GET_LOG_POWER_WATCH_REWARD_STATUS",
+          channelId,
+        })
+        .catch(() => null);
+      if (res?.status) applyWatchRewardStatus(res.status);
+    } finally {
+      watchRewardStatusRestoreInFlight = false;
+    }
+  }
+
+  async function restoreWatchHourTimer() {
+    const channelId = extractChannelId();
+    if (!channelId || watchHourRestoreInFlight) return;
+    if (watchHourRestoreChannelId === channelId) return;
+
+    watchHourRestoreInFlight = true;
+    watchHourRestoreChannelId = channelId;
+    try {
+      const res = await chrome.runtime
+        .sendMessage({
+          type: "GET_LOG_POWER_WATCH_HOUR_TIMER",
+          channelId,
+        })
+        .catch(() => null);
+      const timer = res?.timer;
+      const endsAt = Number(timer?.endsAt);
+      if (!timer || !Number.isFinite(endsAt) || endsAt <= Date.now()) return;
+
+      startWatchHourTimer(channelId, Number(timer.startedAt) || Date.now(), {
+        endsAt,
+        showClaimed: false,
+      });
+    } finally {
+      watchHourRestoreInFlight = false;
+    }
+  }
+
   async function render() {
     if (displayPaused) {
       // 표시 끔이면 배지 제거 후 종료
@@ -1288,30 +2042,104 @@ function showLogPowerBalancesPopup(limit = Infinity) {
       return;
     }
 
-    const host = document.querySelector(CONTAINER_SEL);
+    const host = findContainer();
     if (!host) return;
+
+    // 입력 영역이 교체되었으면(넓은화면 토글 등) 좁은 옵저버를 새 영역에 재부착.
+    const currentArea = window.__conchzzkDom.findChatInputArea();
+    if (
+      currentArea &&
+      (currentArea !== observedInputArea || !observedInputArea?.isConnected)
+    ) {
+      attachObserverTo(currentArea);
+    }
 
     const badge = upsertBadge(host);
     const amt = await fetchChannelLogPower();
 
     if (amt != null) {
-      const txt = KR(amt);
-      const el = badge.querySelector(".conchzzk-logpower-text");
-      if (el && el.textContent !== txt) el.textContent = txt;
+      updateAmountText(badge, amt);
+      startWatchRewardTracking(amt);
     }
+    restoreWatchHourTimer();
+    restoreWatchRewardStatus();
+    renderWatchHourTimer();
     applyTooltip();
   }
 
-  function ensureObserver() {
-    if (mo) return;
-    if (displayPaused) return;
+  // render()는 전체 구조 스캔 + 비동기 작업을 포함하므로 디바운스로 호출 빈도 제한.
+  const debouncedRender = window.__conchzzkDom.debounce(() => render(), 400);
 
-    mo = new MutationObserver(() => {
+  // 좁은 옵저버가 감시 중인 입력 영역(도구 줄 포함). 이 영역이 DOM에서
+  // 교체되면 옵저버를 재부착해야 하므로 추적해 둔다.
+  let observedInputArea = null;
+  // 입력 영역이 아직 없을 때만 잠깐 사용하는 폴링 타이머.
+  let inputAreaWaitTimer = null;
+
+  // 채팅 메시지 컨테이너 전체가 아니라, 통나무 파워 배지/타이머를 주입하는
+  // 입력 영역(도구 줄 _tools 포함)만 좁게 감시한다. 채팅 메시지 변이는
+  // 이 영역 밖이라 콜백을 깨우지 않아 CPU/메모리 부담이 크게 줄어든다.
+  function attachObserverTo(area) {
+    if (mo) {
+      mo.disconnect();
+      mo = null;
+    }
+    observedInputArea = area;
+    mo = new MutationObserver((mutations) => {
       if (isConChzzkInsertion) return;
-      // 렌더 함수 내에서 URL 체크를 하므로, 여기서는 렌더만 호출
-      render();
+      if (mutations.length && mutations.every(isBadgeMutation)) return;
+      // 입력 영역 내부 변경(후원 버튼 재배치 등)을 합쳐서 렌더 호출
+      debouncedRender();
     });
-    mo.observe(document.body, { childList: true, subtree: true });
+    mo.observe(area, { childList: true, subtree: true });
+  }
+
+  // 좁은 옵저버와 대기 폴링을 모두 정리.
+  function stopObserver() {
+    if (mo) {
+      mo.disconnect();
+      mo = null;
+    }
+    observedInputArea = null;
+    if (inputAreaWaitTimer) {
+      clearInterval(inputAreaWaitTimer);
+      inputAreaWaitTimer = null;
+    }
+  }
+
+  function ensureObserver() {
+    if (displayPaused) return;
+    // 이미 살아있는 입력 영역을 감시 중이면 그대로 둔다.
+    if (mo && observedInputArea && observedInputArea.isConnected) return;
+
+    const area = window.__conchzzkDom.findChatInputArea();
+    if (area) {
+      if (inputAreaWaitTimer) {
+        clearInterval(inputAreaWaitTimer);
+        inputAreaWaitTimer = null;
+      }
+      attachObserverTo(area);
+      return;
+    }
+
+    // 입력 영역이 아직 없으면(페이지 진입 직후 등) 나타날 때까지 짧게 폴링.
+    // body 전체를 subtree로 감시하지 않으므로 채팅 변이의 영향을 받지 않는다.
+    if (!inputAreaWaitTimer) {
+      inputAreaWaitTimer = setInterval(() => {
+        if (displayPaused || !/\/live\/[a-f0-9]{32}/i.test(location.href)) {
+          clearInterval(inputAreaWaitTimer);
+          inputAreaWaitTimer = null;
+          return;
+        }
+        const a = window.__conchzzkDom.findChatInputArea();
+        if (a) {
+          clearInterval(inputAreaWaitTimer);
+          inputAreaWaitTimer = null;
+          attachObserverTo(a);
+          render();
+        }
+      }, 1000);
+    }
   }
 
   // URL 변경을 감지하고 뱃지를 다시 렌더링하는 함수
@@ -1320,10 +2148,24 @@ function showLogPowerBalancesPopup(limit = Infinity) {
     if (/\/live\/[a-f0-9]{32}/i.test(location.href)) {
       ensureObserver();
       render();
+    } else {
+      // 라이브를 벗어나면 좁은 옵저버/폴링을 정리하고 배지 제거.
+      stopObserver();
+      removeBadge();
     }
   }
 
   chrome.runtime.onMessage.addListener((request, _sender, _sendResponse) => {
+    if (request?.type === "LOG_POWER_WATCH_REWARD_STATUS") {
+      applyWatchRewardStatus(request);
+      return;
+    }
+
+    if (request?.type === "LOG_POWER_LIVE_ENDED") {
+      stopLogPowerLiveIndicators(request.channelId);
+      return;
+    }
+
     if (request?.type !== "CHANNEL_LOG_POWER_UPDATED") return;
 
     // 현재 탭이 보고 있는 채널과 일치할 때만 동작
@@ -1336,13 +2178,20 @@ function showLogPowerBalancesPopup(limit = Infinity) {
     lastRenderedHref = null;
 
     // 2) 즉시 UI에 새 값을 반영 → 체감상 "바로 반영"
-    const host = document.querySelector(CONTAINER_SEL);
+    const host = findContainer();
     if (host) {
       const badge = upsertBadge(host);
-      const el = badge.querySelector(".conchzzk-logpower-text");
-      if (el && typeof request.newAmount === "number") {
-        el.textContent = (request.newAmount || 0).toLocaleString("ko-KR");
+      if (typeof request.newAmount === "number") {
+        updateAmountText(badge, request.newAmount);
       }
+    }
+
+    if (request.watchHourClaimed) {
+      const startedAt = Number(request.watchHourTimerStartedAt) || Date.now();
+      const endsAt = Number(request.watchHourTimerEndsAt);
+      startWatchHourTimer(request.channelId, startedAt, {
+        endsAt: Number.isFinite(endsAt) ? endsAt : startedAt + 60 * 60 * 1000,
+      });
     }
 
     // 3) 서버 반영이 느릴 수 있으니 재검증 렌더(즉시 + 약간 딜레이 둘 다 권장)
@@ -1355,12 +2204,10 @@ function showLogPowerBalancesPopup(limit = Infinity) {
     displayPaused = !!changes[DISP_KEY].newValue;
 
     if (displayPaused) {
-      if (mo) {
-        mo.disconnect();
-        mo = null;
-      }
+      stopObserver();
       removeBadge();
     } else {
+      resetLogPowerDisplayRestoreState();
       ensureObserver();
       render();
     }
@@ -1371,10 +2218,7 @@ function showLogPowerBalancesPopup(limit = Infinity) {
     chrome.storage.local.get({ [DISP_KEY]: false }, (data) => {
       displayPaused = !!data[DISP_KEY];
       if (displayPaused) {
-        if (mo) {
-          mo.disconnect();
-          mo = null;
-        }
+        stopObserver();
         removeBadge();
       } else {
         ensureObserver();
@@ -1438,7 +2282,7 @@ function showLogPowerBalancesPopup(limit = Infinity) {
   async function clickPowerButtonIfExists() {
     if (!isLivePage()) return;
 
-    const btn = document.querySelector("[class*=live_chatting_power_button__]");
+    const btn = window.__conchzzkDom.findPowerButton();
     if (!btn || btn.__conchzzkHandled) return;
 
     // 과열 방지(스팸 클릭/요청 방지)
@@ -1453,7 +2297,7 @@ function showLogPowerBalancesPopup(limit = Infinity) {
       try {
         chrome.runtime.sendMessage(
           { type: "LOG_POWER_CHECK_NOW", channelId },
-          () => void chrome.runtime.lastError // 응답 에러 무시
+          () => void chrome.runtime.lastError, // 응답 에러 무시
         );
       } catch (e) {
         // 확장 업데이트 직후 고아 컨텍스트일 때 발생
@@ -1473,27 +2317,47 @@ function showLogPowerBalancesPopup(limit = Infinity) {
 
   let powerMo = null;
   let powerPollInterval = null;
+  let observedPowerArea = null;
 
   function startPowerObserver() {
+    if (document.hidden) return;
+
+    // 5초 폴링은 옵저버 부착 여부와 무관하게 백업으로 항상 유지한다.
+    // 또한 입력 영역이 아직 없으면 폴링 시점에 옵저버 부착을 재시도한다.
+    if (!powerPollInterval) {
+      powerPollInterval = setInterval(() => {
+        clickPowerButtonIfExists();
+        if (document.hidden) return;
+        // 입력 영역이 교체되어 죽은 노드를 감시 중이면 옵저버를 재부착.
+        if (powerMo && observedPowerArea && !observedPowerArea.isConnected) {
+          powerMo.disconnect();
+          powerMo = null;
+          observedPowerArea = null;
+        }
+        if (!powerMo) attachPowerObserver();
+      }, 5000);
+    }
+
+    attachPowerObserver();
+  }
+
+  // 채팅 메시지 컨테이너 전체(#aside-chatting)가 아니라, 보상 팝업이 뜨는
+  // 입력 영역(도구 줄 포함)만 좁게 감시한다. 메시지 변이는 콜백을 깨우지 않는다.
+  function attachPowerObserver() {
     if (powerMo || document.hidden) return;
+    const root = window.__conchzzkDom.findChatInputArea();
+    if (!root) return; // 입력 영역이 생기면 폴링 콜백이 다시 시도한다.
 
-    // 1. 기존 인터벌이 있다면 정리
-    if (powerPollInterval) clearInterval(powerPollInterval);
-    // 2. 5초마다 clickPowerButtonIfExists 함수를 강제로 호출
-    powerPollInterval = setInterval(clickPowerButtonIfExists, 5000);
-
-    const root =
-      document.querySelector("#aside-chatting") ||
-      document.querySelector("[class*=live_chatting_input_area__]") ||
-      document.body;
-
+    const debouncedCheck = window.__conchzzkDom.debounce(() => {
+      if (document.hidden) return;
+      const btn = window.__conchzzkDom.findPowerButton();
+      if (btn) clickPowerButtonIfExists();
+    }, 500);
     powerMo = new MutationObserver(() => {
       if (document.hidden) return;
-      const btn = document.querySelector(
-        "[class*=live_chatting_power_button__]"
-      );
-      if (btn) clickPowerButtonIfExists();
+      debouncedCheck();
     });
+    observedPowerArea = root;
     powerMo.observe(root, { childList: true, subtree: true });
   }
   function stopPowerObserver() {
@@ -1508,6 +2372,7 @@ function showLogPowerBalancesPopup(limit = Infinity) {
       powerMo.disconnect();
       powerMo = null;
     }
+    observedPowerArea = null;
   }
 
   document.addEventListener("visibilitychange", () => {
@@ -1528,7 +2393,7 @@ async function snapshotDailyOpeningOnce() {
   // balances 호출
   const res = await fetch(
     "https://api.chzzk.naver.com/service/v1/log-power/balances",
-    { credentials: "include" }
+    { credentials: "include" },
   );
   const json = await res.json();
   const arr = json?.content?.data || [];
@@ -1543,7 +2408,7 @@ async function snapshotDailyOpeningOnce() {
         imageUrl: x.channelImageUrl || "icon_128.png",
         verifiedMark: !!x.verifiedMark,
       },
-    ])
+    ]),
   );
 
   await chrome.storage.local.set({
@@ -1574,7 +2439,7 @@ if (document.readyState === "loading") {
     () => {
       ensureTodayOpeningSnapshot();
     },
-    { once: true }
+    { once: true },
   );
 }
 

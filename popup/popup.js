@@ -810,6 +810,7 @@ function applyTooltip() {
   );
   const themeToggleBtn = document.getElementById("theme-toggle-btn");
   const bookmarkBtn = document.getElementById("bookmark-btn");
+  const killAllInjectBtn = document.getElementById("killall-inject-btn");
 
   if (
     !controlSwitch &&
@@ -821,7 +822,8 @@ function applyTooltip() {
     !toggleFoldBtn &&
     !thumbnailToggleBtn &&
     !themeToggleBtn &&
-    !bookmarkBtn
+    !bookmarkBtn &&
+    !killAllInjectBtn
   ) {
     return;
   }
@@ -837,7 +839,8 @@ function applyTooltip() {
     hasTooltip(themeToggleBtn) &&
     hasTooltip(bookmarkBtn) &&
     hasTooltip(toggleFoldBtn) &&
-    hasTooltip(displayLimitSettingsBtn)
+    hasTooltip(displayLimitSettingsBtn) &&
+    hasTooltip(killAllInjectBtn)
   ) {
     return;
   }
@@ -885,10 +888,15 @@ function applyTooltip() {
   bookmarkTooltipText.className = "tooltip-text";
   bookmarkTooltipText.textContent = "북마크 목록";
 
+  const killAllInjectTooltipText = document.createElement("span");
+  killAllInjectTooltipText.className = "tooltip-text";
+  killAllInjectTooltipText.textContent = "모든 알림 끄기 버튼 표시";
+
   if (isFolded) {
     displayLimitSettingsTooltipText.classList.add("folded-tooltip-text");
     toggleFoldTooltipText.classList.add("folded-tooltip-text");
     bookmarkTooltipText.classList.add("folded-tooltip-text");
+    killAllInjectTooltipText.classList.add("folded-tooltip-text");
   }
 
   // 3. 툴팁 wrapper 역할을 할 클래스를 버튼 자체에 부여
@@ -902,6 +910,7 @@ function applyTooltip() {
   thumbnailToggleBtn.classList.add("thumbnail-toggle-tooltip");
   themeToggleBtn.classList.add("theme-toggle-tooltip");
   bookmarkBtn.classList.add("bookmark-tooltip");
+  killAllInjectBtn.classList.add("killall-inject-tooltip");
 
   // 4. 툴팁 텍스트를 버튼의 자식으로 추가
   controlSwitch.appendChild(controlSwitchTooltipText);
@@ -914,6 +923,7 @@ function applyTooltip() {
   thumbnailToggleBtn.appendChild(thumbnailToggleTooltipText);
   themeToggleBtn.appendChild(themeToggleTooltipText);
   bookmarkBtn.appendChild(bookmarkTooltipText);
+  killAllInjectBtn.appendChild(killAllInjectTooltipText);
 }
 
 /**
@@ -1075,6 +1085,7 @@ async function updateDonationAmounts() {
 document.addEventListener("DOMContentLoaded", async () => {
   await initializePopupTheme();
   initializeBookmark();
+  initializeKillAllToggle();
 
   requestAnimationFrame(() => {
     renderNotificationCenter(); // await 제거
@@ -6313,9 +6324,27 @@ function buildPanel() {
 
   const wrapper = document.querySelector("#bookmarks-wrapper") || document.body;
 
+  // 북마크 기능 전체 on/off 스위치. 끄면 치지직 페이지에 북마크 버튼을 주입하지
+  // 않고, 팝업에서도 '추가/모두 지우기'를 비활성화한다.
+  const featureSwitch = document
+    .querySelector("label.switch")
+    .cloneNode(true);
+  featureSwitch.removeAttribute("title");
+  featureSwitch.className = "switch bookmark-feature-switch";
+  featureSwitch.title = "북마크 기능 ON/OFF";
+  const featureCheckbox = featureSwitch.querySelector("input");
+  featureCheckbox.removeAttribute("id");
+  featureCheckbox.id = "bookmark-feature-toggle";
+  featureCheckbox.addEventListener("change", async () => {
+    const enabled = featureCheckbox.checked;
+    await chrome.storage.local.set({ isBookmarkEnabled: enabled });
+    applyBookmarkFeatureState(enabled);
+  });
+
   const header = el(
     "div",
     { id: "bookmarks-actions" },
+    featureSwitch,
     el("button", {
       class: "ghost-btn",
       id: "add-bookmarks",
@@ -6401,12 +6430,44 @@ function linkset(channelId) {
 }
 
 function addBookmark() {
+  // 기능이 꺼져 있으면 추가 동선을 막는다.
+  const toggle = document.getElementById("bookmark-feature-toggle");
+  if (toggle && !toggle.checked) return;
   window.open("https://chzzk.naver.com/following?tab=CHANNEL", "_blank");
+}
+
+// 북마크 기능 on/off 상태를 팝업 UI에 반영.
+// - 토글 체크 상태 동기화
+// - '추가/모두 지우기' 버튼 비활성화
+// - 목록 영역을 흐릿하게(비활성 표시)
+function applyBookmarkFeatureState(enabled) {
+  const toggle = document.getElementById("bookmark-feature-toggle");
+  if (toggle) toggle.checked = enabled;
+
+  const addBtn = document.getElementById("add-bookmarks");
+  const clearBtn = document.getElementById("clear-bookmarks");
+  [addBtn, clearBtn].forEach((btn) => {
+    if (!btn) return;
+    btn.disabled = !enabled;
+    btn.classList.toggle("disabled", !enabled);
+  });
+
+  const panel = document.getElementById("bookmarks-panel");
+  if (panel) panel.classList.toggle("feature-disabled", !enabled);
+
+  const wrapper = document.querySelector("#bookmarks-wrapper");
+  if (wrapper) wrapper.classList.toggle("bookmark-feature-off", !enabled);
 }
 
 async function refresh() {
   const panel = buildPanel();
   panel.textContent = "불러오는 중...";
+
+  // 기능 on/off 상태를 읽어 토글/버튼에 반영(기본 켜짐).
+  const { isBookmarkEnabled = true } = await chrome.storage.local.get({
+    isBookmarkEnabled: true,
+  });
+  applyBookmarkFeatureState(isBookmarkEnabled);
 
   const res = await chrome.runtime.sendMessage({ type: "bookmark:list" });
   const list = (res && res.bookmarks) || [];
@@ -6494,6 +6555,49 @@ async function refresh() {
 async function clearAll() {
   await chrome.runtime.sendMessage({ type: "bookmark:clear" });
   refresh();
+}
+
+// 팔로잉 페이지 "모든 알림 끄기" 버튼 주입 on/off (툴바 토글 아이콘)
+function initializeKillAllToggle() {
+  const btn = document.getElementById("killall-inject-btn");
+  if (!btn || btn.dataset.bound === "1") return;
+  btn.dataset.bound = "1";
+
+  const KEY = "isKillAllBtnEnabled";
+
+  const applyState = (enabled) => {
+    // enabled=true면 "표시함"(슬래시 숨김), false면 "표시 안 함"(슬래시 표시+흐리게)
+    btn.classList.toggle("off", !enabled);
+    btn.setAttribute("aria-pressed", String(enabled));
+  };
+
+  chrome.storage.local.get({ [KEY]: true }, (data) => {
+    applyState(data[KEY] !== false);
+  });
+
+  const toggle = async () => {
+    const { [KEY]: cur = true } = await chrome.storage.local.get({
+      [KEY]: true,
+    });
+    const next = cur === false; // 현재 off면 켜고, on이면 끔
+    await chrome.storage.local.set({ [KEY]: next });
+    applyState(next);
+  };
+
+  btn.addEventListener("click", toggle);
+  btn.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      toggle();
+    }
+  });
+
+  // 다른 곳에서 값이 바뀌어도 아이콘 상태 동기화
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes[KEY]) {
+      applyState(changes[KEY].newValue !== false);
+    }
+  });
 }
 
 function initializeBookmark() {

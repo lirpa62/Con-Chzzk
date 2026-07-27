@@ -443,6 +443,15 @@ async function offAllNotifications() {
   const ATTR_MARK = "data-chzzk-bookmark-injected";
   const DEBOUNCE_MS = 150;
 
+  // 북마크 기능 전체 on/off. 팝업 설정에서 끄면 치지직 페이지에 북마크 버튼을
+  // 주입하지 않는다. 기본값은 켜짐(true).
+  const BOOKMARK_ENABLED_KEY = "isBookmarkEnabled";
+  let bookmarkEnabled = true;
+
+  // 팔로잉 페이지 "모든 알림 끄기" 버튼 주입 on/off. 북마크와 독립. 기본 켜짐.
+  const KILL_ALL_BTN_ENABLED_KEY = "isKillAllBtnEnabled";
+  let killAllBtnEnabled = true;
+
   const q = (sel, root = document) => root.querySelector(sel);
   const qa = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -829,6 +838,7 @@ async function offAllNotifications() {
   }
 
   async function addGlobalNotifKillButton() {
+    if (!killAllBtnEnabled) return;
     if (!isFollowingChannelTab()) return;
 
     const filter = findFollowingFilter();
@@ -1165,28 +1175,100 @@ async function offAllNotifications() {
   function onRouteChange() {
     cleanupInjectedUI();
     const path = location.pathname;
-    if (path.startsWith("/live/")) {
-      observeLivePage();
-    } else if (isChannelProfilePage()) {
-      observeProfilePage();
+
+    // 채널 프로필 진입 시의 통나무 파워 체크는 두 기능 토글과 무관하게 수행.
+    if (isChannelProfilePage()) {
       const id = path.split("/")[1];
       chrome.runtime.sendMessage({
         type: "LOG_POWER_CHECK_NOW",
         channelId: id,
         allowTypes: ["FOLLOW"],
       });
-    } else if (isFollowingChannelTab()) {
-      hookHeaderButtonOnFollowing();
-      observeFollowingPage();
+    }
+
+    // 북마크 버튼 주입(라이브/프로필/팔로잉 카드)은 북마크 기능 토글로 제어.
+    if (bookmarkEnabled) {
+      if (path.startsWith("/live/")) {
+        observeLivePage();
+      } else if (isChannelProfilePage()) {
+        observeProfilePage();
+      } else if (isFollowingChannelTab()) {
+        observeFollowingPage();
+      } else {
+        disconnectObservers();
+      }
     } else {
       disconnectObservers();
     }
+
+    // "모든 알림 끄기" 버튼 주입은 별도 토글로 제어(북마크와 독립).
+    if (killAllBtnEnabled && isFollowingChannelTab()) {
+      hookHeaderButtonOnFollowing();
+    }
   }
+
+  // 북마크 버튼만 제거(팔로잉 페이지의 "모든 알림 끄기" 버튼은 별개 기능이라 유지).
+  function removeBookmarkButtonsOnly() {
+    document
+      .querySelectorAll("." + BOOKMARK_BTN_CLASS)
+      .forEach((n) => n.remove());
+    document
+      .querySelectorAll("[" + ATTR_MARK + "]")
+      .forEach((n) => n.removeAttribute(ATTR_MARK));
+    try {
+      window.__conchzzkDom.findFollowingCards().forEach((el) => {
+        delete el.__bookmarkInjected;
+        delete el.__bookmarkObserved;
+      });
+    } catch {}
+  }
+
+  // "모든 알림 끄기" 버튼만 제거(북마크 버튼은 유지).
+  function removeKillAllButtonOnly() {
+    document
+      .querySelectorAll(".chzzk-kill-all-btn")
+      .forEach((n) => n.remove());
+  }
+
+  // 설정 토글 변경을 실시간 반영: 켜지면 즉시 주입 시도, 꺼지면 즉시 정리.
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+
+    if (changes[BOOKMARK_ENABLED_KEY]) {
+      bookmarkEnabled = changes[BOOKMARK_ENABLED_KEY].newValue !== false;
+      if (bookmarkEnabled) {
+        onRouteChange();
+      } else {
+        disconnectObservers();
+        removeBookmarkButtonsOnly();
+      }
+    }
+
+    if (changes[KILL_ALL_BTN_ENABLED_KEY]) {
+      killAllBtnEnabled = changes[KILL_ALL_BTN_ENABLED_KEY].newValue !== false;
+      if (killAllBtnEnabled) {
+        if (isFollowingChannelTab()) hookHeaderButtonOnFollowing();
+      } else {
+        removeKillAllButtonOnly();
+      }
+    }
+  });
 
   function init() {
     if (location.hostname !== "chzzk.naver.com") return;
     ensureBookmarkThemeCSS();
-    onRouteChange();
+    // 저장된 on/off 값들을 읽은 뒤 라우팅 처리(둘 다 기본 켜짐).
+    chrome.storage.local.get(
+      {
+        [BOOKMARK_ENABLED_KEY]: true,
+        [KILL_ALL_BTN_ENABLED_KEY]: true,
+      },
+      (data) => {
+        bookmarkEnabled = data[BOOKMARK_ENABLED_KEY] !== false;
+        killAllBtnEnabled = data[KILL_ALL_BTN_ENABLED_KEY] !== false;
+        onRouteChange();
+      },
+    );
     hookHistory();
     setTimeout(observeNavigation, 1000);
   }

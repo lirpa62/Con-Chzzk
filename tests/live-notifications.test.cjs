@@ -64,6 +64,7 @@ function harness(initial = {}) {
       },
       runtime: { onInstalled: event, onStartup: event, onMessage: event },
       cookies: { onChanged: event }, alarms: { onAlarm: event },
+      windows: { onRemoved: event },
       action: { setIcon() {}, setBadgeText() {}, setBadgeBackgroundColor() {} },
     },
     testFollowing: following, testDetail: detail,

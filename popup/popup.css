@@ -43,6 +43,8 @@ body {
     color 0.2s ease-in-out;
 }
 
+html { background: var(--popup-bg); }
+
 :root[data-theme="dark"] {
   color-scheme: dark;
   --popup-bg: #171d32;
@@ -2126,18 +2128,18 @@ body.folded-view #toggle-fold-btn .icon-unfold {
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  position: absolute;
+  position: relative;
   z-index: 9999;
-  inset: 0;
-  padding: 10px;
-  background: rgba(0, 0, 0, 0.45);
-  backdrop-filter: saturate(1.2) blur(2px);
+  width: 100%;
+  height: 100%;
+  padding: 2px;
+  background: var(--popup-bg);
 }
 
 #bookmarks-wrapper h1 {
   margin: 25px 0px 3px;
   text-align: center;
-  color: white;
+  color: var(--popup-fg);
 }
 
 #bookmarks-panel {
@@ -2157,7 +2159,6 @@ body.folded-view #toggle-fold-btn .icon-unfold {
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
-  backdrop-filter: blur(1px);
   background-color: #ffffffc9;
   border-radius: 5px 5px 0 0;
   padding: 5px;
@@ -2262,7 +2263,7 @@ body.folded-view #toggle-fold-btn .icon-unfold {
   margin-top: 100px;
   padding: 14px 6px;
   font-size: 15px;
-  color: #fff;
+  color: var(--popup-muted);
 }
 #bookmarks-actions {
   display: flex;
@@ -2826,7 +2827,6 @@ body.folded-view #toggle-fold-btn .icon-unfold {
 
 #settings-wrapper,
 #logpower-settings-wrapper,
-#bookmarks-wrapper,
 .sound-settings {
   background: var(--popup-overlay);
 }
@@ -3223,15 +3223,26 @@ body.folded-view #toggle-fold-btn .icon-unfold {
 
 /* 팔로잉 채널의 알림 기준 선택 */
 #channel-notification-settings-wrapper {
-  position: fixed;
-  inset: 0;
+  position: relative;
+  width: 100%;
+  height: 100%;
   z-index: 10000;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 12px;
-  background: var(--popup-overlay);
-  backdrop-filter: blur(2px);
+  padding: 4px;
+  background: var(--popup-bg);
+}
+
+/* 북마크 목록은 기본 팝업 안에서 기존 너비로 표시한다. */
+body.bookmark-view > :not(#bookmarks-wrapper) {
+  display: none !important;
+}
+
+/* 선택 창은 처음부터 넓게 열며, 모드 전환은 OS 창 크기를 변경하지 않는다. */
+body.channel-picker-window {
+  width: calc(100% - 16px);
+  height: calc(100vh - 16px);
 }
 
 .channel-notification-panel {
@@ -3259,7 +3270,7 @@ body.folded-view #toggle-fold-btn .icon-unfold {
   gap: 8px;
 }
 
-.channel-notification-header { justify-content: space-between; }
+.channel-notification-header { justify-content: space-between; margin-bottom: 10px; }
 .channel-notification-header h1 { margin: 0; font-size: 18px; }
 .channel-notification-help { color: var(--popup-muted); line-height: 1.5; margin: 8px 0; }
 .channel-notification-modes { display: grid; gap: 6px; margin: 4px 0; padding: 0; border: 0; }
@@ -3355,7 +3366,6 @@ body.folded-view #toggle-fold-btn .icon-unfold {
 .channel-notification-modes .channel-notification-mode-short { display: none; }
 
 /* 직접 선택 중에는 목록과 선택한 채널을 나란히 표시한다. */
-body.channel-notification-editing { width: 746px; }
 .is-custom .channel-notification-workspace {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);

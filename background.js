@@ -8050,7 +8050,99 @@ chrome.notifications.onClicked.addListener((notificationId) => {
   handleNotificationClick(notificationId);
 });
 
+// 같은 선택 창을 동시에 요청해도 하나만 열고, 작업 중인 선택은 보존한다.
+// 워커가 재시작된 경우에도 실제 열린 창을 조회해 중복 생성을 막는다.
+let channelPickerWindowQueue = Promise.resolve();
+async function rememberChannelPickerReturn(windowId, returnTo) {
+  if (!Number.isInteger(returnTo?.windowId) || returnTo.windowId < 0) return;
+  await chrome.storage.session.set({
+    [`channelPickerReturn:${windowId}`]: returnTo,
+  });
+}
+
+function openFollowingChannelPickerWindow(purpose, returnTo) {
+  if (!["notifications", "bookmarks"].includes(purpose)) {
+    return Promise.reject(new Error("올바르지 않은 채널 선택 화면입니다."));
+  }
+  const task = channelPickerWindowQueue.then(async () => {
+    const url = chrome.runtime.getURL(`popup/channel-picker.html?purpose=${purpose}`);
+    const windows = await chrome.windows.getAll({ populate: true, windowTypes: ["popup"] });
+    const existing = windows.find((window) => window.tabs?.some((tab) => tab.url === url || tab.pendingUrl === url));
+    if (existing) {
+      try {
+        await chrome.windows.update(existing.id, {
+          focused: true,
+          ...(existing.state === "minimized" ? { state: "normal" } : {}),
+        });
+        await rememberChannelPickerReturn(existing.id, returnTo);
+        return existing.id;
+      } catch (error) {
+        // 조회 직후 사용자가 닫은 경우에만 새 창을 만든다.
+        const remaining = await chrome.windows.getAll({ windowTypes: ["popup"] });
+        if (remaining.some((window) => window.id === existing.id)) throw error;
+      }
+    }
+    const created = await chrome.windows.create({
+      url, type: "popup", width: 780, height: 650, focused: true,
+    });
+    await rememberChannelPickerReturn(created.id, returnTo);
+    return created.id;
+  });
+  channelPickerWindowQueue = task.catch(() => {});
+  return task;
+}
+
+function restorePopupAfterPickerClosed(windowId) {
+  // 생성 직후 닫힌 창도 복귀 정보가 저장된 다음 처리한다.
+  const task = channelPickerWindowQueue.then(async () => {
+    const key = `channelPickerReturn:${windowId}`;
+    const { [key]: returnTo } = await chrome.storage.session.get(key);
+    if (!returnTo) return;
+    await chrome.storage.session.remove(key);
+    if (typeof chrome.action.openPopup !== "function") return;
+
+    // 원래 브라우저 창까지 닫힌 경우 다른 창에 팝업을 띄우지 않는다.
+    let parent;
+    try {
+      parent = await chrome.windows.get(returnTo.windowId);
+    } catch {
+      return;
+    }
+    if (parent.type !== "normal") return;
+    const resumeKey = `popupResume:${parent.id}`;
+    try {
+      await chrome.windows.update(parent.id, {
+        focused: true,
+        ...(parent.state === "minimized" ? { state: "normal" } : {}),
+      });
+      await chrome.storage.session.set({
+        [resumeKey]: { ...returnTo, createdAt: Date.now() },
+      });
+      await chrome.action.openPopup({ windowId: parent.id });
+    } catch (error) {
+      await chrome.storage.session.remove(resumeKey);
+      console.warn("채널 선택 후 기본 팝업 복원 실패:", error.message);
+    }
+  });
+  channelPickerWindowQueue = task.catch(() => {});
+  return task;
+}
+
+chrome.windows.onRemoved.addListener((windowId) => {
+  restorePopupAfterPickerClosed(windowId).catch((error) => {
+    console.warn("채널 선택 창 종료 처리 실패:", error.message);
+  });
+});
+
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request.type === "OPEN_FOLLOWING_CHANNEL_PICKER") {
+    const returnTo = sender.url === chrome.runtime.getURL("popup/popup.html") ? request.returnTo : undefined;
+    openFollowingChannelPickerWindow(request.purpose, returnTo)
+      .then((windowId) => sendResponse({ ok: true, windowId }))
+      .catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+
   if (request.type === "GET_FOLLOWING_NOTIFICATION_CHANNELS") {
     getFollowingChannelsForSettings()
       .then((channels) => sendResponse({ ok: true, channels }))

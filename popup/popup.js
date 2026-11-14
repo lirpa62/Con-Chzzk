@@ -5,49 +5,6 @@ const CHZZK_WATCHPARTY_URL = "https://chzzk.naver.com/watchparty/";
 const POPUP_THEME_STORAGE_KEY = "popupTheme";
 const POPUP_THEME_DARK = "dark";
 const POPUP_THEME_LIGHT = "light";
-let followingChannelPicker = null;
-
-// 채널 이미지 URL을 팝업(popup/ 디렉터리) 기준 경로로 정규화한다.
-// 값이 없거나, 과거 버전이 저장한 잘못된 상대경로("icon_128.png")인 경우
-// 팝업에서 보이는 "../icon_128.png"로 교정한다.
-function normalizeChannelImageUrl(url) {
-  const fallback = "../icon_128.png";
-  if (!url) return fallback;
-  if (/^https?:\/\//i.test(url)) return url; // 원격 이미지는 그대로
-  // 확장 루트의 기본 아이콘을 가리키는 다양한 표기를 팝업 기준 경로로 통일
-  if (/(^|\/)icon_128\.png$/.test(url)) return fallback;
-  return url;
-}
-
-// 작은 목록 프로필은 네이버 CDN의 60px 썸네일을 사용한다.
-function getChannelListImageUrl(url) {
-  const source = normalizeChannelImageUrl(url);
-  try {
-    const imageUrl = new URL(source);
-    if (imageUrl.hostname !== "nng-phinf.pstatic.net") return source;
-    imageUrl.searchParams.set("type", "f60_60_na");
-    return imageUrl.href;
-  } catch {
-    return source;
-  }
-}
-
-function createChannelListImage(url) {
-  const image = document.createElement("img");
-  image.alt = "";
-  image.width = image.height = 26;
-  image.loading = "lazy";
-  image.decoding = "async";
-  const sources = [...new Set([
-    getChannelListImageUrl(url), normalizeChannelImageUrl(url), "../icon_128.png",
-  ])];
-  let sourceIndex = 0;
-  image.addEventListener("error", () => {
-    if (++sourceIndex < sources.length) image.src = sources[sourceIndex];
-  });
-  image.src = sources[0];
-  return image;
-}
 
 const CHZZK_BASE_URL = "https://chzzk.naver.com";
 
@@ -651,6 +608,10 @@ const scheduleIdle = (cb) => {
 // *** 스토리지 변경 감시자 ***
 // chrome.storage.local에 있는 데이터가 변경될 때마다 이 함수가 자동으로 실행
 chrome.storage.onChanged.addListener((changes, namespace) => {
+  if (namespace === "local" && changes.chzzkBookmarks &&
+      document.body.classList.contains("bookmark-view")) {
+    refresh({ refreshMetadata: false });
+  }
   // 변경된 데이터 중에 'notificationHistory'가 있는지,
   // 그리고 'local' 스토리지에서 발생한 변경인지 확인
   if (
@@ -1105,12 +1066,25 @@ async function updateDonationAmounts() {
 // 팝업이 열릴 때마다 모든 상태를 확인하고 UI를 렌더링
 document.addEventListener("DOMContentLoaded", async () => {
   await initializePopupTheme();
+  const resume = await takePopupResumeState();
+  if (resume?.filter) currentFilter = resume.filter;
   initializeBookmark();
-  initializeChannelNotificationSettings();
+  if (resume?.view === "bookmarks") document.getElementById("bookmark-btn").click();
+  document.getElementById("channel-notification-settings-btn")?.addEventListener(
+    "click", () => openFollowingChannelPicker("notifications")
+  );
 
-  requestAnimationFrame(() => {
-    renderNotificationCenter(); // await 제거
+  requestAnimationFrame(async () => {
+    const rendered = renderNotificationCenter();
     initializeFoldToggle(); // await 제거
+    if (resume) {
+      await rendered;
+      // 이전에 펼쳐 본 가상 목록 범위까지 복원한 뒤 스크롤을 적용한다.
+      while (virtualState.rendered < Math.min(virtualState.max, resume.renderedCount || 0)) {
+        renderNextChunk();
+      }
+      document.getElementById("notification-list").scrollTop = resume.scrollTop || 0;
+    }
   });
 
   checkLoginStatus();
@@ -1227,9 +1201,6 @@ async function checkLoginStatus() {
     "notification-check-wrapper"
   );
   const settingsWrapper = document.getElementById("settings-wrapper");
-  const offAllNotificationWrapper = document.getElementById(
-    "off-all-notification-check-wrapper"
-  );
 
   const testBtn = document.getElementById("test-btn");
   if (testBtn) {
@@ -1242,94 +1213,6 @@ async function checkLoginStatus() {
   if (closeBtn) {
     closeBtn.addEventListener("click", () => {
       notificationCheckWrapper.style.display = "none";
-    });
-  }
-
-  const closeOffAllNotificationBtn = document.querySelector(
-    "#off-all-notification-check .close-btn"
-  );
-  if (closeOffAllNotificationBtn) {
-    closeOffAllNotificationBtn.addEventListener("click", () => {
-      offAllNotificationWrapper.style.display = "none";
-    });
-  }
-
-  const offAllNotificationBtn = document.getElementById(
-    "off-all-notification-btn"
-  );
-  if (offAllNotificationBtn) {
-    offAllNotificationBtn.addEventListener("click", () => {
-      offAllNotificationWrapper.style.display = "flex";
-    });
-  }
-
-  const offAllNotificationConfirmBtn = document.getElementById(
-    "off-all-notification-confrim-btn"
-  );
-  if (offAllNotificationConfirmBtn) {
-    offAllNotificationConfirmBtn.addEventListener("click", async () => {
-      const originalButtonText = offAllNotificationConfirmBtn.textContent;
-
-      try {
-        const tabs = await chrome.tabs.query({
-          active: true,
-          url: "https://chzzk.naver.com/*",
-        });
-
-        if (tabs.length === 0) {
-          alert("알림을 끄기 위해 치지직 탭을 먼저 열어주세요.");
-          offAllNotificationWrapper.style.display = "none";
-          return; // 함수를 여기서 종료
-        }
-
-        const chzzkTabId = tabs[0].id;
-
-        // --- 핸드셰이크 로직 시작 ---
-        try {
-          // 1. "준비됐니?" 라고 PING 메시지를 보냄
-          const response = await chrome.tabs.sendMessage(chzzkTabId, {
-            type: "PING",
-          });
-          // 2. "준비됐다"는 응답을 확인
-          if (response?.status !== "ready") {
-            throw new Error(
-              "content.js가 응답했지만, 준비되지 않은 상태입니다."
-            );
-          }
-        } catch (e) {
-          // PING 메시지 전송에 실패하면 (연결 오류 등), 사용자에게 알리고 작업을 중단
-          console.error("Content script 연결 실패:", e.message);
-          alert(
-            "치지직 페이지가 아직 로딩 중입니다. 잠시 후 다시 시도하거나 페이지를 새로고침 해주세요."
-          );
-          return; // 함수를 여기서 종료
-        }
-
-        // 2. 버튼을 비활성화하고 텍스트를 변경해 처리 중임을 알림
-        closeOffAllNotificationBtn.style.visibility = "hidden";
-        offAllNotificationConfirmBtn.disabled = true;
-        offAllNotificationConfirmBtn.textContent = "처리 중...";
-
-        // 핸드셰이크에 성공했으므로, 이제 안전하게 실제 명령을 보냄
-        // 3. 찾은 탭(content.js)으로 메시지를 보냄
-        chrome.tabs.sendMessage(chzzkTabId, {
-          type: "TURN_OFF_ALL_NOTIFICATIONS",
-        });
-
-        // 메시지를 보낸 후 1.5초 정도 기다렸다가 창을 닫아
-        // 사용자에게 작업이 시작되었음을 인지시킴
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-      } catch (error) {
-        console.error("알림을 끄는 도중 에러 발생:", error);
-      } finally {
-        // 4. 작업이 성공하든 실패하든, 버튼 상태를 원래대로 복구
-        closeOffAllNotificationBtn.style.visibility = "visible";
-        offAllNotificationConfirmBtn.disabled = false;
-        offAllNotificationConfirmBtn.textContent = originalButtonText;
-
-        // 5. 모든 작업이 끝난 후 확인 창을 닫음
-        offAllNotificationWrapper.style.display = "none";
-      }
     });
   }
 
@@ -3549,7 +3432,7 @@ async function renderNotificationCenter(options = { resetScroll: false }) {
       "keydown",
       (e) => {
         // 오버레이/라이트박스 등 다른 UI가 키를 쓰는 경우엔 기본 흐름 존중
-        if (!document.getElementById("channel-notification-settings-wrapper").classList.contains("hidden")) return;
+        if (document.body.classList.contains("bookmark-view")) return;
         if (isTypingContext(document.activeElement)) return;
 
         // --- Shift 조합: 즉시 점프 ---
@@ -6395,8 +6278,8 @@ function buildPanel() {
     )
   );
   header.querySelector("#add-bookmarks").innerHTML = addBookmarkSVG;
-  header.querySelector("#add-bookmarks").setAttribute("aria-label", "북마크 채널 선택");
-  header.querySelector("#add-bookmarks").title = "팔로잉 채널에서 북마크 선택";
+  header.querySelector("#add-bookmarks").setAttribute("aria-label", "북마크 채널 선택 (새 창)");
+  header.querySelector("#add-bookmarks").title = "팔로잉 채널에서 북마크 선택 (새 창)";
 
   const isFolded = document.body.classList.contains("folded-view");
 
@@ -6408,7 +6291,10 @@ function buildPanel() {
   closeBtn.querySelector(".close-btn").style.right = "0";
   closeBtn.querySelector(".close-btn").style.top = "20px";
 
-  closeBtn.addEventListener("click", () => wrapper.classList.add("hidden"));
+  closeBtn.addEventListener("click", () => {
+    wrapper.classList.add("hidden");
+    document.body.classList.remove("bookmark-view");
+  });
 
   const h1 = document.createElement("h1");
   h1.textContent = "북마크 목록";
@@ -6464,11 +6350,41 @@ function linkset(channelId) {
   ];
 }
 
+// 창 생성은 팝업이 포커스를 잃어 닫혀도 완료되도록 백그라운드에 맡긴다.
+async function openFollowingChannelPicker(purpose) {
+  try {
+    const parent = await chrome.windows.getCurrent();
+    const response = await chrome.runtime.sendMessage({
+      type: "OPEN_FOLLOWING_CHANNEL_PICKER", purpose,
+      returnTo: {
+        windowId: parent.id,
+        view: document.body.classList.contains("bookmark-view") ? "bookmarks" : "notifications",
+        filter: currentFilter,
+        scrollTop: document.getElementById("notification-list").scrollTop,
+        renderedCount: virtualState.rendered,
+      },
+    });
+    if (!response?.ok) throw new Error(response?.error || "채널 선택 창을 열지 못했습니다.");
+  } catch (error) {
+    alert(error.message);
+  }
+}
+
+async function takePopupResumeState() {
+  const parent = await chrome.windows.getCurrent();
+  const key = `popupResume:${parent.id}`;
+  const { [key]: resume } = await chrome.storage.session.get(key);
+  if (!resume) return null;
+  await chrome.storage.session.remove(key);
+  // 자동 복귀가 중단된 뒤 훗날 수동으로 연 팝업에는 적용하지 않는다.
+  return Date.now() - resume.createdAt < 10000 ? resume : null;
+}
+
 function addBookmark() {
   // 기능이 꺼져 있으면 추가 동선을 막는다.
   const toggle = document.getElementById("bookmark-feature-toggle");
   if (toggle && !toggle.checked) return;
-  followingChannelPicker?.open("bookmarks");
+  openFollowingChannelPicker("bookmarks");
 }
 
 // 북마크 기능 on/off 상태를 팝업 UI에 반영.
@@ -6592,289 +6508,6 @@ async function clearAll() {
   refresh();
 }
 
-function initializeChannelNotificationSettings() {
-  const opener = document.getElementById("channel-notification-settings-btn");
-  const wrapper = document.getElementById("channel-notification-settings-wrapper");
-  if (!opener || !wrapper || opener.dataset.bound === "1") return;
-  opener.dataset.bound = "1";
-
-  const modes = wrapper.querySelectorAll('input[name="channel-notification-mode"]');
-  const custom = document.getElementById("channel-notification-custom");
-  const search = document.getElementById("channel-notification-search");
-  const list = document.getElementById("channel-notification-list");
-  const count = document.getElementById("channel-notification-count");
-  const loadStatus = document.getElementById("channel-notification-load-status");
-  const saveStatus = document.getElementById("channel-notification-save-status");
-  const retry = document.getElementById("channel-notification-retry");
-  const save = document.getElementById("channel-notification-save");
-  const cancel = document.getElementById("channel-notification-cancel");
-  const close = document.getElementById("channel-notification-close");
-  const selectAll = document.getElementById("channel-notification-select-all");
-  const clear = document.getElementById("channel-notification-clear");
-  const remote = document.getElementById("off-all-notification-btn");
-  const selectedPanel = document.getElementById("channel-notification-selected");
-  const selectedList = document.getElementById("channel-notification-selected-list");
-  const selectedCount = document.getElementById("channel-notification-selected-count");
-  const selectedEmpty = document.getElementById("channel-notification-selected-empty");
-  const selectedClear = document.getElementById("channel-notification-selected-clear");
-  const title = document.getElementById("channel-notification-settings-title");
-  const selectedLabel = document.getElementById("channel-notification-selected-label");
-  const channelCheckboxes = new Map();
-  const selectedRows = new Map();
-  let channels = [];
-  let knownChannels = new Map();
-  let selected = new Set();
-  let purpose = "notifications";
-  let mode = "chzzk";
-  let saving = false;
-  let generation = 0;
-
-  const renderSelection = (revealId) => {
-    count.textContent = `${channels.filter((channel) => selected.has(channel.id)).length} / ${channels.length}개 선택`;
-    selectedCount.textContent = String(selected.size);
-    clear.disabled = selectedClear.disabled = saving || selected.size === 0;
-    for (const [id, checkbox] of channelCheckboxes) checkbox.checked = selected.has(id);
-
-    const scrollTop = selectedList.scrollTop;
-    const channelsById = knownChannels;
-    const fragment = document.createDocumentFragment();
-    let revealRow;
-    for (const id of selectedRows.keys()) {
-      if (!selected.has(id)) selectedRows.delete(id);
-    }
-    for (const id of selected) {
-      const channel = channelsById.get(id);
-      let entry = selectedRows.get(id);
-      if (!entry) {
-        const row = document.createElement("div");
-        row.className = "channel-notification-selected-row";
-        const image = createChannelListImage(channel?.image);
-        const name = document.createElement("span");
-        name.textContent = channel?.name || id;
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.textContent = "해제";
-        remove.addEventListener("click", () => {
-          const index = [...selected].indexOf(id);
-          selected.delete(id);
-          renderSelection();
-          const buttons = selectedList.querySelectorAll("button");
-          if (buttons.length) buttons[Math.min(index, buttons.length - 1)].focus();
-          else search.focus();
-        });
-        row.append(image, name, remove);
-        entry = { row, image, name, remove, imageSource: channel?.image };
-        selectedRows.set(id, entry);
-      }
-      // 이미 로드된 프로필 요소를 유지하고 URL이 바뀐 경우에만 다시 요청한다.
-      if (channel) {
-        entry.name.textContent = channel.name;
-        if (entry.imageSource !== channel.image) {
-          const image = createChannelListImage(channel.image);
-          entry.image.replaceWith(image);
-          entry.image = image;
-          entry.imageSource = channel.image;
-        }
-      }
-      entry.row.title = entry.name.textContent;
-      entry.remove.disabled = saving;
-      entry.remove.setAttribute("aria-label", `${entry.name.textContent} 선택 해제`);
-      fragment.appendChild(entry.row);
-      if (id === revealId) revealRow = entry.row;
-    }
-    selectedList.replaceChildren(fragment);
-    selectedList.scrollTop = scrollTop;
-    selectedEmpty.classList.toggle("hidden", selected.size > 0);
-    revealRow?.scrollIntoView({ block: "nearest" });
-  };
-
-  const render = () => {
-    const isBookmarks = purpose === "bookmarks";
-    const isCustom = isBookmarks || mode === "custom";
-    const isEditing = isCustom && !wrapper.classList.contains("hidden");
-    document.body.classList.toggle("channel-notification-editing", isEditing);
-    wrapper.classList.toggle("is-custom", isEditing);
-    wrapper.classList.toggle("is-bookmark-picker", isBookmarks);
-    title.textContent = isBookmarks ? "북마크 채널 선택" : "채널 알림 설정";
-    selectedLabel.textContent = isBookmarks ? "북마크 채널" : "선택한 채널";
-    custom.classList.toggle("hidden", !isCustom);
-    selectedPanel.classList.toggle("hidden", !isCustom);
-    modes.forEach((radio) => { radio.checked = radio.value === mode; });
-    const query = search.value.trim().toLocaleLowerCase();
-    const visible = channels.filter((channel) => channel.name.toLocaleLowerCase().includes(query));
-    selectAll.disabled = saving || channels.length === 0;
-    const scrollTop = list.scrollTop;
-    list.replaceChildren();
-    channelCheckboxes.clear();
-    for (const channel of visible) {
-      const row = document.createElement("label");
-      row.className = "channel-notification-row";
-      const checkbox = document.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.checked = selected.has(channel.id);
-      checkbox.disabled = saving;
-      checkbox.addEventListener("change", () => {
-        if (checkbox.checked) selected.add(channel.id);
-        else selected.delete(channel.id);
-        renderSelection(checkbox.checked ? channel.id : undefined);
-      });
-      channelCheckboxes.set(channel.id, checkbox);
-      const image = createChannelListImage(channel.image);
-      const name = document.createElement("span");
-      name.textContent = channel.name;
-      row.append(checkbox, image, name);
-      list.appendChild(row);
-    }
-    if (channels.length && !visible.length) {
-      const empty = document.createElement("p");
-      empty.textContent = "검색 결과가 없습니다.";
-      list.appendChild(empty);
-    }
-    list.scrollTop = scrollTop;
-    renderSelection();
-  };
-
-  const setSaving = (value) => {
-    saving = value;
-    save.disabled = cancel.disabled = close.disabled = remote.disabled = value;
-    wrapper.querySelector("fieldset").disabled = value;
-    search.disabled = value;
-    retry.disabled = value;
-    save.textContent = value ? "적용 중…" : purpose === "bookmarks" ? "북마크 저장" : "저장";
-    render();
-  };
-
-  const loadChannels = async (currentGeneration) => {
-    loadStatus.textContent = "팔로잉 채널을 불러오는 중…";
-    retry.classList.add("hidden");
-    try {
-      const response = await chrome.runtime.sendMessage({ type: "GET_FOLLOWING_NOTIFICATION_CHANNELS" });
-      if (currentGeneration !== generation) return;
-      if (!response?.ok) throw new Error(response?.error || "팔로잉 채널을 불러오지 못했습니다.");
-      channels = response.channels;
-      channels.forEach((channel) => knownChannels.set(channel.id, channel));
-      loadStatus.textContent = channels.length ? "" : "팔로잉 채널이 없습니다.";
-      render();
-    } catch (error) {
-      if (currentGeneration !== generation) return;
-      loadStatus.textContent = error.message;
-      retry.classList.remove("hidden");
-    }
-  };
-
-  const dismiss = () => {
-    if (saving) return;
-    generation++;
-    wrapper.classList.add("hidden");
-    wrapper.classList.remove("is-custom");
-    wrapper.classList.remove("is-bookmark-picker");
-    document.body.classList.remove("channel-notification-editing");
-    (purpose === "bookmarks" ? document.getElementById("add-bookmarks") : opener)?.focus();
-  };
-
-  const open = async (nextPurpose = "notifications") => {
-    if (saving) return;
-    purpose = nextPurpose;
-    const currentGeneration = ++generation;
-    saveStatus.textContent = "";
-    loadStatus.textContent = "설정을 불러오는 중…";
-    search.value = "";
-    channels = [];
-    knownChannels = new Map();
-    setSaving(true);
-    try {
-      const data = purpose === "bookmarks"
-        ? await chrome.runtime.sendMessage({ type: "bookmark:list" })
-        : await chrome.storage.local.get("channelNotificationSettings");
-      if (currentGeneration !== generation) return;
-      if (purpose === "bookmarks") {
-        if (!data?.ok) throw new Error(data?.error || "북마크 목록을 불러오지 못했습니다.");
-        const bookmarks = data.bookmarks || [];
-        selected = new Set(bookmarks.map((bookmark) => bookmark.channelId));
-        knownChannels = new Map(bookmarks.map((bookmark) => [bookmark.channelId, {
-          id: bookmark.channelId, name: bookmark.name, image: bookmark.image,
-        }]));
-        mode = "custom";
-      } else {
-        const settings = data.channelNotificationSettings || {};
-        mode = ["chzzk", "custom", "off"].includes(settings.mode) ? settings.mode : "chzzk";
-        selected = new Set(settings.channelIds || []);
-      }
-      // 저장된 모드와 너비를 확정한 뒤 같은 프레임에서 표시한다.
-      wrapper.classList.remove("hidden");
-      setSaving(false);
-      (purpose === "bookmarks" ? search : wrapper.querySelector('input[name="channel-notification-mode"]:checked')).focus();
-      loadChannels(currentGeneration);
-    } catch (error) {
-      wrapper.classList.remove("hidden");
-      setSaving(false);
-      saveStatus.textContent = "설정을 불러오지 못했습니다. 창을 닫고 다시 시도해주세요.";
-      save.disabled = true;
-    }
-  };
-  opener.addEventListener("click", () => open());
-  followingChannelPicker = { open };
-  modes.forEach((radio) => radio.addEventListener("change", () => {
-    mode = radio.value;
-    render();
-  }));
-  search.addEventListener("input", () => {
-    list.scrollTop = 0;
-    render();
-  });
-  selectAll.addEventListener("click", () => {
-    channels.forEach((channel) => selected.add(channel.id));
-    renderSelection();
-  });
-  const clearSelection = () => {
-    selected.clear();
-    renderSelection();
-    search.focus();
-  };
-  clear.addEventListener("click", clearSelection);
-  selectedClear.addEventListener("click", clearSelection);
-  retry.addEventListener("click", () => loadChannels(++generation));
-  close.addEventListener("click", dismiss);
-  cancel.addEventListener("click", dismiss);
-  wrapper.addEventListener("click", (event) => { if (event.target === wrapper) dismiss(); });
-  wrapper.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      dismiss();
-    } else if (event.key === "Tab") {
-      const focusable = [...wrapper.querySelectorAll('button:not(:disabled), input:not(:disabled)')]
-        .filter((element) => element.getClientRects().length);
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault(); last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault(); first.focus();
-      }
-    }
-  });
-  save.addEventListener("click", async () => {
-    saveStatus.textContent = "";
-    setSaving(true);
-    try {
-      const response = await chrome.runtime.sendMessage(purpose === "bookmarks" ? {
-        type: "bookmark:saveSelection",
-        channelIds: [...selected],
-      } : {
-        type: "SET_CHANNEL_NOTIFICATION_SETTINGS",
-        settings: { mode, channelIds: [...selected] },
-      });
-      if (!response?.ok) throw new Error(response?.error || "설정을 저장하지 못했습니다.");
-      setSaving(false);
-      dismiss();
-      if (purpose === "bookmarks") refresh({ refreshMetadata: false });
-    } catch (error) {
-      setSaving(false);
-      saveStatus.textContent = error.message;
-    }
-  });
-}
 
 function initializeBookmark() {
   const btn = document.getElementById("bookmark-btn");
@@ -6886,6 +6519,7 @@ function initializeBookmark() {
 
   const open = (e) => {
     e.preventDefault();
+    document.body.classList.add("bookmark-view");
     wrapper.classList.remove("hidden");
     queueMicrotask(() => refresh());
   };

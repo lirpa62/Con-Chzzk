@@ -334,62 +334,6 @@
       </div>
     </div>
 
-    <div id="channel-notification-settings-wrapper" class="hidden" role="dialog"
-      aria-modal="true" aria-labelledby="channel-notification-settings-title">
-      <section class="channel-notification-panel">
-        <header class="channel-notification-header">
-          <h1 id="channel-notification-settings-title">채널 알림 설정</h1>
-          <button type="button" id="channel-notification-close" aria-label="닫기">✕</button>
-        </header>
-        <div class="channel-notification-workspace">
-          <div class="channel-notification-body">
-            <p class="channel-notification-help">알림을 받을 팔로잉 채널을 선택하세요.</p>
-            <fieldset class="channel-notification-modes">
-              <legend class="hidden">알림을 받을 채널 선택 방식</legend>
-              <label><input type="radio" name="channel-notification-mode" value="chzzk" />
-                <span><strong class="channel-notification-mode-full">치지직 설정 사용</strong><strong class="channel-notification-mode-short">치지직 설정</strong><small>치지직에서 알림을 켠 채널의 알림을 받습니다.</small></span>
-              </label>
-              <label><input type="radio" name="channel-notification-mode" value="custom" />
-                <span><strong class="channel-notification-mode-full">콘치즈에서 직접 선택</strong><strong class="channel-notification-mode-short">직접 선택</strong><small>치지직 설정과 별도로 알림을 받을 채널을 선택합니다.</small></span>
-              </label>
-              <label><input type="radio" name="channel-notification-mode" value="off" />
-                <span><strong class="channel-notification-mode-full">채널 알림 끄기</strong><strong class="channel-notification-mode-short">알림 끄기</strong><small>선택한 채널을 포함해 모든 채널의 알림·새 기록을 중지합니다. 선택 목록은 보관됩니다.</small></span>
-              </label>
-            </fieldset>
-            <div id="channel-notification-custom" class="hidden">
-              <input id="channel-notification-search" type="search" placeholder="팔로잉 채널 검색" aria-label="팔로잉 채널 검색" />
-              <div class="channel-notification-list-actions">
-                <span id="channel-notification-count"></span>
-                <button id="channel-notification-select-all" type="button">전체 선택</button>
-                <button id="channel-notification-clear" type="button">전체 해제</button>
-              </div>
-              <div id="channel-notification-list"></div>
-            </div>
-            <p id="channel-notification-load-status" role="status" aria-live="polite"></p>
-            <button id="channel-notification-retry" class="hidden" type="button">팔로잉 목록 다시 불러오기</button>
-            <p class="channel-notification-help channel-notification-scope">라이브·동영상·커뮤니티·파티·승부예측에 적용됩니다.<br />통나무 파워·구독권 선물·치지직 소식은 기존 설정을 따릅니다.<br />이미 진행 중인 방송은 제외하고 이후 새 방송부터 알려드립니다.</p>
-            <div class="channel-notification-remote-action">
-              <button id="off-all-notification-btn" type="button">치지직의 모든 채널 알림 끄기</button>
-              <small>치지직 계정의 알림 설정을 변경합니다.</small>
-            </div>
-          </div>
-          <aside id="channel-notification-selected" class="hidden" aria-labelledby="channel-notification-selected-title">
-            <div class="channel-notification-selected-header">
-              <h2 id="channel-notification-selected-title"><span id="channel-notification-selected-label">선택한 채널</span> <span id="channel-notification-selected-count" aria-live="polite">0</span></h2>
-              <button id="channel-notification-selected-clear" type="button">전체 해제</button>
-            </div>
-            <div id="channel-notification-selected-list"></div>
-            <p id="channel-notification-selected-empty">아직 선택한 채널이 없습니다.<br />왼쪽 목록에서 채널을 선택하세요.</p>
-          </aside>
-        </div>
-        <footer class="channel-notification-footer">
-          <span id="channel-notification-save-status" role="status" aria-live="polite"></span>
-          <button id="channel-notification-cancel" type="button">취소</button>
-          <button id="channel-notification-save" type="button">저장</button>
-        </footer>
-      </section>
-    </div>
-
     <div id="control-wrapper">
       <div id="control-box">
         <span class="control-label">브라우저 알림 모두 받기</span>
@@ -400,38 +344,12 @@
       </div>
 
       <button id="channel-notification-settings-btn" type="button"
-        aria-label="채널 알림 설정" aria-haspopup="dialog" aria-controls="channel-notification-settings-wrapper">
+        aria-label="채널 알림 설정 (새 창)" title="채널 알림 설정 (새 창)">
         <svg width="25" height="25" viewBox="0 0 32 32" fill="none" aria-hidden="true">
           <path d="M8 12a8 8 0 0 1 16 0c0 9 3 9 3 12H5c0-3 3-3 3-12Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
           <path d="M13 28h6M16 9v9m-4-4h8" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
         </svg>
       </button>
-      <div id="off-all-notification-check-wrapper">
-        <div id="off-all-notification-check">
-          <div class="close-btn-wrapper">
-            <span class="close-btn"
-              ><svg
-                width="8"
-                height="8"
-                viewBox="0 0 10 10"
-                fill="none"
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <path
-                  d="M1 1L9 9M9 1L1 9"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                ></path></svg
-            ></span>
-          </div>
-          <p class="info-text">
-            치지직의 모든 팔로잉 채널 알림을 끄시겠습니까?<br />치지직 계정의 알림 설정이 변경됩니다.
-          </p>
-          <button id="off-all-notification-confrim-btn">모든 알림 끄기</button>
-        </div>
-      </div>
-
       <div id="video-thumbnail-toggle-btn" class="settings-opener">
         <svg
           width="25"
@@ -1932,6 +1850,7 @@
       </div>
       <div id="no-notifications" style="display: none"></div>
     </div>
+    <script src="channel-images.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

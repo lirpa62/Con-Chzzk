@@ -38,6 +38,10 @@ const DEFAULT_CHANNEL_POLICY_KEY = "chzzk:0:0:0";
 const BOOKMARK_LIVE_KEY = "bookmarkLive";
 const BOOKMARK_REFRESH_ALARM = "bookmarkLiveRefresh";
 const BOOKMARK_LIVE_TTL_MS = 60 * 1000; // 1분
+const BOOKMARK_STORE_KEY = "chzzkBookmarks";
+const BOOKMARK_METADATA_UPDATED_KEY = "bookmarkMetadataUpdatedAt";
+let bookmarkMutationQueue = Promise.resolve();
+let bookmarkMetadataRefresh = null;
 
 const CHZZK_URL = "https://chzzk.naver.com";
 const AUTH_COOKIE_NAME = "NID_AUT";
@@ -1606,17 +1610,86 @@ function makeSubscriptionGiftExpiringText(item) {
 }
 
 async function getBookmarks() {
-  return new Promise((resolve) =>
-    chrome.storage.local.get(["chzzkBookmarks"], (res) =>
-      resolve(res["chzzkBookmarks"] || []),
-    ),
-  );
+  const store = await chrome.storage.local.get(BOOKMARK_STORE_KEY);
+  return Array.isArray(store[BOOKMARK_STORE_KEY]) ? store[BOOKMARK_STORE_KEY] : [];
 }
 
-async function setBookmarks(list) {
-  return new Promise((resolve) =>
-    chrome.storage.local.set({ chzzkBookmarks: list }, () => resolve(true)),
-  );
+function mutateBookmarks(update) {
+  const pending = bookmarkMutationQueue.then(async () => {
+    const current = await getBookmarks();
+    const next = update(current);
+    if (JSON.stringify(next) !== JSON.stringify(current)) {
+      await chrome.storage.local.set({ [BOOKMARK_STORE_KEY]: next });
+    }
+    return next;
+  });
+  bookmarkMutationQueue = pending.catch(() => {});
+  return pending;
+}
+
+function mergeBookmarkMetadata(list, channels) {
+  return list.map((bookmark) => {
+    const channel = channels.get(bookmark.channelId);
+    if (!channel) return bookmark;
+    return {
+      ...bookmark,
+      name: channel.name || bookmark.name,
+      image: channel.image === undefined ? bookmark.image : channel.image || "",
+    };
+  });
+}
+
+async function refreshBookmarkMetadata(force = false) {
+  if (!force) {
+    const stored = await chrome.storage.local.get(BOOKMARK_METADATA_UPDATED_KEY);
+    if (Date.now() - (stored[BOOKMARK_METADATA_UPDATED_KEY] || 0) < BOOKMARK_LIVE_TTL_MS) return;
+  }
+  if (bookmarkMetadataRefresh) return bookmarkMetadataRefresh;
+  const pending = (async () => {
+    const list = await getBookmarks();
+    const channels = new Map();
+    const ids = [...new Set(list.map((bookmark) => bookmark.channelId))];
+    for (let i = 0; i < ids.length; i += 4) {
+      await Promise.all(ids.slice(i, i + 4).map(async (id) => {
+        try {
+          const channel = await fetchChannelInfo(id);
+          if (channel) channels.set(id, { name: channel.channelName, image: channel.channelImageUrl });
+        } catch (error) {
+          console.warn(`[bookmark] Channel metadata lookup failed: ${id}`, error);
+        }
+      }));
+    }
+    if (channels.size) {
+      // 조회 중 삭제/추가된 북마크를 덮어쓰지 않고, 현재 저장된 목록에만 병합한다.
+      await mutateBookmarks((current) => mergeBookmarkMetadata(current, channels));
+      await chrome.storage.local.set({ [BOOKMARK_METADATA_UPDATED_KEY]: Date.now() });
+    }
+  })();
+  bookmarkMetadataRefresh = pending;
+  try {
+    await pending;
+  } finally {
+    if (bookmarkMetadataRefresh === pending) bookmarkMetadataRefresh = null;
+  }
+}
+
+async function saveBookmarkSelection(channelIds) {
+  const { isBookmarkEnabled = true } = await chrome.storage.local.get("isBookmarkEnabled");
+  if (!isBookmarkEnabled) throw new Error("북마크 기능을 켠 뒤 다시 시도해주세요.");
+  const ids = [...new Set((Array.isArray(channelIds) ? channelIds : [])
+    .filter((id) => typeof id === "string" && id.length > 0))];
+  if (ids.length === 0) return mutateBookmarks(() => []);
+  const following = await getFollowingChannelsForSettings();
+  const channels = new Map(following.map((channel) => [channel.id, channel]));
+  return mutateBookmarks((current) => {
+    const existing = new Map(current.map((bookmark) => [bookmark.channelId, bookmark]));
+    return ids.map((id) => {
+      const channel = channels.get(id);
+      const bookmark = existing.get(id);
+      if (!channel && !bookmark) throw new Error("팔로잉 목록이 변경되었습니다. 목록을 다시 불러와주세요.");
+      return channel ? { ...bookmark, channelId: id, name: channel.name, image: channel.image } : bookmark;
+    });
+  });
 }
 
 async function fetchLiveOpenMap(
@@ -1642,14 +1715,15 @@ async function fetchLiveOpenMap(
 }
 
 async function refreshBookmarkLiveStatus(force = false) {
+  await refreshBookmarkMetadata();
   const prev = await chrome.storage.local.get([BOOKMARK_LIVE_KEY]);
   const cache = prev[BOOKMARK_LIVE_KEY] || { updatedAt: 0, data: {} };
   const fresh = Date.now() - cache.updatedAt < BOOKMARK_LIVE_TTL_MS;
 
-  if (fresh && !force) return cache.data;
-
   const list = await getBookmarks();
   const ids = [...new Set(list.map((b) => b.channelId))];
+  if (fresh && !force && ids.length === Object.keys(cache.data).length &&
+      ids.every((id) => Object.hasOwn(cache.data, id))) return cache.data;
   if (ids.length === 0) {
     const empty = { updatedAt: Date.now(), data: {} };
     await chrome.storage.local.set({ [BOOKMARK_LIVE_KEY]: empty });
@@ -3252,6 +3326,7 @@ async function getFollowingChannelsForSettings() {
       });
     }
   }
+  await mutateBookmarks((current) => mergeBookmarkMetadata(current, channels));
   return [...channels.values()].sort((a, b) => a.name.localeCompare(b.name, "ko"));
 }
 
@@ -3365,6 +3440,11 @@ async function checkFollowedChannels() {
     }
 
     if (dedupedFollowingList.length === 0) return;
+    await mutateBookmarks((current) => mergeBookmarkMetadata(current, new Map(
+      dedupedFollowingList.map(({ channel }) => [channel.channelId, {
+        name: channel.channelName, image: channel.channelImageUrl,
+      }]),
+    )));
 
     const prevState = await chrome.storage.local.get([
       "liveStatus",
@@ -7775,55 +7855,6 @@ async function deleteNotification(notificationId) {
   await updateUnreadCountBadge();
 }
 
-// === CHZZK BOOKMARK STORAGE ===
-const STORE_KEY = "chzzkBookmarks";
-
-async function getBookmarks() {
-  return new Promise((resolve) =>
-    chrome.storage.local.get([STORE_KEY], (res) =>
-      resolve(res[STORE_KEY] || []),
-    ),
-  );
-}
-async function setBookmarks(list) {
-  return new Promise((resolve) =>
-    chrome.storage.local.set({ [STORE_KEY]: list }, () => resolve(true)),
-  );
-}
-function upsert(list, payload) {
-  const idx = list.findIndex((x) => x.channelId === payload.channelId);
-  if (idx >= 0) {
-    list[idx] = {
-      ...list[idx],
-      ...Object.fromEntries(
-        Object.entries(payload).filter(([k, v]) => v !== undefined && v !== ""),
-      ),
-    };
-    return { list, status: "exists" };
-  } else {
-    list.push(payload);
-    return { list, status: "added" };
-  }
-}
-
-async function checkLive(channelId) {
-  try {
-    const res = await fetch(`https://chzzk.naver.com/live/${channelId}`, {
-      credentials: "omit",
-      cache: "no-store",
-    });
-    const html = await res.text();
-    if (
-      /LIVE<\/span>/i.test(html) ||
-      /thumbnail_badge_live/i.test(html) ||
-      /is_on|is-live/i.test(html)
-    ) {
-      return true;
-    }
-  } catch (e) {}
-  return false;
-}
-
 async function appendToLogPowerLedger(
   channelId,
   channelName,
@@ -8447,61 +8478,27 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
-  if (request.type === "bookmark:liveStatus") {
+  if (["bookmark:list", "bookmark:liveStatus", "bookmark:saveSelection", "bookmark:clear", "bookmark:remove"].includes(request.type)) {
     (async () => {
-      const data = await refreshBookmarkLiveStatus(!!request.force);
-      sendResponse({ ok: true, live: data });
-    })();
-    return true;
-  }
-
-  if (request.type === "bookmark:add") {
-    (async () => {
-      const list = await getBookmarks();
-      const { list: next, status } = upsert(list, request.payload);
-      await setBookmarks(next);
-      // 북마크 변경 즉시 캐시도 갱신
-      await refreshBookmarkLiveStatus(true);
-      sendResponse({ ok: true, status });
-    })();
-    return true;
-  }
-
-  if (request.type === "bookmark:list") {
-    (async () => {
-      // 기존처럼 북마크 자체에 isLive 덮어쓰지 않고 원본만 반환
-      const list = await getBookmarks();
-      sendResponse({ ok: true, bookmarks: list });
-    })();
-    return true;
-  }
-
-  if (request.type === "bookmark:has") {
-    (async () => {
-      const list = await getBookmarks();
-      const exists = list.some((b) => b.channelId === request.channelId);
-      sendResponse({ ok: true, exists });
-    })();
-    return true;
-  }
-
-  if (request.type === "bookmark:clear") {
-    (async () => {
-      await setBookmarks([]);
-      await refreshBookmarkLiveStatus(true);
-      sendResponse({ ok: true });
-    })();
-    return true;
-  }
-
-  if (request.type === "bookmark:remove") {
-    (async () => {
-      const list = await getBookmarks();
-      const next = list.filter((b) => b.channelId !== request.channelId);
-      await setBookmarks(next);
-      // 북마크 변경 즉시 캐시도 갱신
-      await refreshBookmarkLiveStatus(true);
-      sendResponse({ ok: true });
+      try {
+        if (request.type === "bookmark:list") {
+          if (request.refresh) await refreshBookmarkMetadata(true);
+          sendResponse({ ok: true, bookmarks: await getBookmarks() });
+        } else if (request.type === "bookmark:liveStatus") {
+          sendResponse({ ok: true, live: await refreshBookmarkLiveStatus(!!request.force) });
+        } else {
+          const bookmarks = request.type === "bookmark:saveSelection"
+            ? await saveBookmarkSelection(request.channelIds)
+            : await mutateBookmarks((current) => request.type === "bookmark:clear"
+              ? [] : current.filter((bookmark) => bookmark.channelId !== request.channelId));
+          sendResponse({ ok: true, bookmarks });
+          refreshBookmarkLiveStatus(true).catch((error) =>
+            console.warn("[bookmark] Live status refresh failed:", error),
+          );
+        }
+      } catch (error) {
+        sendResponse({ ok: false, error: error.message });
+      }
     })();
     return true;
   }

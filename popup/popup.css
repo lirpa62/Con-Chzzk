@@ -1699,33 +1699,6 @@ body.folded-view #toggle-fold-btn .icon-unfold {
   animation: rotateY360 0.7s ease-in-out;
 }
 
-/* 팔로잉 페이지 "모든 알림 끄기" 버튼 주입 토글 아이콘 */
-#killall-inject-btn {
-  display: inline-flex;
-  align-items: center;
-  margin-left: 5px;
-  color: #202224;
-  cursor: pointer;
-  position: relative;
-}
-:root[data-theme="dark"] #killall-inject-btn {
-  color: #dfe2ea;
-}
-#killall-inject-btn > svg:hover {
-  animation: rotateY360 0.7s ease-in-out;
-}
-/* ON(표시함): 슬래시 숨김, 선명 */
-#killall-inject-btn .killall-slash {
-  display: none;
-}
-/* OFF(표시 안 함): 슬래시 보이고 흐리게 */
-#killall-inject-btn.off {
-  opacity: 0.45;
-}
-#killall-inject-btn.off .killall-slash {
-  display: inline;
-}
-
 /* 툴팁 텍스트 박스 스타일 */
 #control-wrapper label.switch,
 #channel-notification-settings-btn,
@@ -1734,7 +1707,6 @@ body.folded-view #toggle-fold-btn .icon-unfold {
 #settings-btn,
 #display-limit-settings-btn,
 #bookmark-btn,
-#killall-inject-btn,
 #video-thumbnail-toggle-btn,
 #theme-toggle-btn,
 #toggle-fold-btn {
@@ -1747,7 +1719,6 @@ body.folded-view #toggle-fold-btn .icon-unfold {
 #settings-btn .tooltip-text,
 #display-limit-settings-btn .tooltip-text,
 #bookmark-btn .tooltip-text,
-#killall-inject-btn .tooltip-text,
 #video-thumbnail-toggle-btn .tooltip-text,
 #theme-toggle-btn .tooltip-text,
 #toggle-fold-btn .tooltip-text {
@@ -1777,7 +1748,6 @@ body.folded-view #toggle-fold-btn .icon-unfold {
 
 #display-limit-settings-btn .folded-tooltip-text,
 #bookmark-btn .folded-tooltip-text,
-#killall-inject-btn .folded-tooltip-text,
 #toggle-fold-btn .folded-tooltip-text {
   visibility: hidden; /* 평소에는 숨김 */
   width: 53px;
@@ -1810,12 +1780,7 @@ body.folded-view #toggle-fold-btn .icon-unfold {
   margin-left: -42px;
 }
 
-/* 접힘 뷰에서도 긴 텍스트에 맞춰 넓힘 */
-#killall-inject-btn .folded-tooltip-text {
-  width: 84px;
-  left: 50%;
-  margin-left: -42px;
-}
+
 
 /* 컨테이너에 마우스를 올렸을 때 툴팁 텍스트를 보이게 함 */
 #control-wrapper label.switch:hover .tooltip-text,
@@ -1825,7 +1790,6 @@ body.folded-view #toggle-fold-btn .icon-unfold {
 #settings-btn:hover .tooltip-text,
 #display-limit-settings-btn:hover .tooltip-text,
 #bookmark-btn:hover .tooltip-text,
-#killall-inject-btn:hover .tooltip-text,
 #video-thumbnail-toggle-btn:hover .tooltip-text,
 #theme-toggle-btn:hover .tooltip-text,
 #toggle-fold-btn:hover .tooltip-text {
@@ -1833,15 +1797,9 @@ body.folded-view #toggle-fold-btn .icon-unfold {
   opacity: 1;
 }
 
-/* 텍스트가 길어 박스를 넓히고 가운데 정렬 위치 보정 */
-#killall-inject-btn .tooltip-text {
-  width: 84px;
-  left: 50%;
-  margin-left: -42px;
-}
+
 #display-limit-settings-btn:hover .folded-tooltip-text,
 #bookmark-btn:hover .folded-tooltip-text,
-#killall-inject-btn:hover .folded-tooltip-text,
 #toggle-fold-btn:hover .folded-tooltip-text {
   visibility: visible;
   opacity: 1;
@@ -3417,6 +3375,8 @@ body.channel-notification-editing { width: 746px; }
 .is-custom .channel-notification-modes .channel-notification-mode-short { display: block; font-size: 11px; }
 .is-custom #channel-notification-custom { min-height: 0; }
 .is-custom #channel-notification-list { max-height: none; }
+.is-bookmark-picker .channel-notification-modes,
+.is-bookmark-picker .channel-notification-scope { display: none; }
 
 #channel-notification-selected {
   display: flex;

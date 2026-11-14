@@ -633,3 +633,100 @@ test("custom selection delivers a broadcast that starts after saving but before 
   await h.check();
   assert.deepEqual(h.emitted.map((n) => n.id), [idFor(NEW_START)]);
 });
+
+test("bookmark refresh persists changed names and profile images, including unfollowed channels", async () => {
+  const h = harness({ chzzkBookmarks: [{ channelId: "legacy", name: "이전 이름", image: "old.png", note: "preserve" }] });
+  h.run("fetchChannelInfo=async()=>({channelName:'변경된 이름',channelImageUrl:'new.png'})");
+  await h.run("refreshBookmarkMetadata(true)");
+  assert.deepEqual(h.store.chzzkBookmarks, [{ channelId: "legacy", name: "변경된 이름", image: "new.png", note: "preserve" }]);
+});
+
+test("manual bookmark refresh bypasses metadata TTL and clears a removed profile image", async () => {
+  const h = harness({
+    chzzkBookmarks: [{ channelId: "legacy", name: "이전 이름", image: "old.png" }],
+    bookmarkMetadataUpdatedAt: NOW,
+  });
+  h.run("testMetadataCalls=0;fetchChannelInfo=async()=>{testMetadataCalls++;return {channelName:'새 이름',channelImageUrl:null};}");
+  await h.run("refreshBookmarkMetadata()");
+  assert.equal(h.run("testMetadataCalls"), 0);
+  await h.run("refreshBookmarkMetadata(true)");
+  assert.equal(h.run("testMetadataCalls"), 1);
+  assert.equal(h.store.chzzkBookmarks[0].name, "새 이름");
+  assert.equal(h.store.chzzkBookmarks[0].image, "");
+});
+
+test("failed metadata lookups preserve saved bookmarks and successful channels still update", async () => {
+  const h = harness({ chzzkBookmarks: [
+    { channelId: "ok", name: "old", image: "old.png" },
+    { channelId: "failed", name: "keep", image: "keep.png" },
+  ] });
+  h.run("fetchChannelInfo=async id=>{if(id==='failed')throw new Error('HTTP 500');return {channelName:'new',channelImageUrl:'new.png'};}");
+  await h.run("refreshBookmarkMetadata(true)");
+  assert.equal(h.store.chzzkBookmarks[0].name, "new");
+  assert.deepEqual(h.store.chzzkBookmarks[1], { channelId: "failed", name: "keep", image: "keep.png" });
+});
+
+test("metadata returning after a bookmark deletion cannot resurrect it", async () => {
+  const h = harness({ chzzkBookmarks: [{ channelId: "legacy", name: "old" }] });
+  h.run(`testMetadataStarted=new Promise(resolve=>testSignalStarted=resolve);
+    fetchChannelInfo=async()=>{testSignalStarted();return new Promise(resolve=>testReleaseMetadata=resolve);}`);
+  const pending = h.run("refreshBookmarkMetadata(true)");
+  await h.run("testMetadataStarted");
+  await h.run("mutateBookmarks(()=>[])");
+  h.run("testReleaseMetadata({channelName:'new',channelImageUrl:'new.png'})");
+  await pending;
+  assert.deepEqual(h.store.chzzkBookmarks, []);
+});
+
+test("metadata returning after an addition preserves the newly added bookmark", async () => {
+  const h = harness({ chzzkBookmarks: [{ channelId: "legacy", name: "old" }] });
+  h.run(`testMetadataStarted=new Promise(resolve=>testSignalStarted=resolve);
+    fetchChannelInfo=async()=>{testSignalStarted();return new Promise(resolve=>testReleaseMetadata=resolve);}`);
+  const pending = h.run("refreshBookmarkMetadata(true)");
+  await h.run("testMetadataStarted");
+  await h.run("mutateBookmarks(current=>[...current,{channelId:'added',name:'added'}])");
+  h.run("testReleaseMetadata({channelName:'new',channelImageUrl:'new.png'})");
+  await pending;
+  assert.deepEqual(h.store.chzzkBookmarks.map((bookmark) => bookmark.channelId), ["legacy", "added"]);
+  assert.equal(h.store.chzzkBookmarks[1].name, "added");
+});
+
+test("bookmark selection deduplicates and keeps selected legacy channels independently of notification settings", async () => {
+  const settings = { mode: "off", channelIds: ["notification-only"] };
+  const h = harness({
+    channelNotificationSettings: settings,
+    chzzkBookmarks: [{ channelId: "legacy", name: "이전 북마크", image: "legacy.png" }],
+  });
+  await h.run("saveBookmarkSelection(['legacy','test-channel','test-channel'])");
+  assert.deepEqual(h.store.chzzkBookmarks.map((bookmark) => bookmark.channelId), ["legacy", "test-channel"]);
+  assert.equal(h.store.chzzkBookmarks[1].name, "테스트");
+  assert.deepEqual(h.store.channelNotificationSettings, settings);
+});
+
+test("bookmark feature OFF rejects selection changes without deleting saved channels", async () => {
+  const bookmarks = [{ channelId: "legacy", name: "keep" }];
+  const h = harness({ isBookmarkEnabled: false, chzzkBookmarks: bookmarks });
+  await assert.rejects(h.run("saveBookmarkSelection([])"), /북마크 기능/);
+  assert.deepEqual(h.store.chzzkBookmarks, bookmarks);
+});
+
+test("clearing all bookmark selections works without network access", async () => {
+  const h = harness({ chzzkBookmarks: [{ channelId: "legacy", name: "old" }] });
+  h.run("fetchWithRetry=async()=>{throw new Error('network unavailable')}");
+  await h.run("saveBookmarkSelection([])");
+  assert.deepEqual(h.store.chzzkBookmarks, []);
+});
+
+test("unknown non-followed channels cannot be added as new bookmarks", async () => {
+  const h = harness({ chzzkBookmarks: [{ channelId: "legacy", name: "keep" }] });
+  await assert.rejects(h.run("saveBookmarkSelection(['unknown'])"), /팔로잉 목록/);
+  assert.equal(h.store.chzzkBookmarks[0].channelId, "legacy");
+});
+
+test("regular following checks synchronize bookmark names without a popup refresh", async () => {
+  const h = harness({ chzzkBookmarks: [{ channelId: "test-channel", name: "old", image: "old.png" }] });
+  h.following[0].channel.channelImageUrl = "new.png";
+  await h.check();
+  assert.equal(h.store.chzzkBookmarks[0].name, "테스트");
+  assert.equal(h.store.chzzkBookmarks[0].image, "new.png");
+});

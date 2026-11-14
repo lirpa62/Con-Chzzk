@@ -5,6 +5,7 @@ const CHZZK_WATCHPARTY_URL = "https://chzzk.naver.com/watchparty/";
 const POPUP_THEME_STORAGE_KEY = "popupTheme";
 const POPUP_THEME_DARK = "dark";
 const POPUP_THEME_LIGHT = "light";
+let followingChannelPicker = null;
 
 // 채널 이미지 URL을 팝업(popup/ 디렉터리) 기준 경로로 정규화한다.
 // 값이 없거나, 과거 버전이 저장한 잘못된 상대경로("icon_128.png")인 경우
@@ -18,7 +19,7 @@ function normalizeChannelImageUrl(url) {
   return url;
 }
 
-// 26px 목록 프로필은 네이버 CDN의 60px 썸네일을 사용한다(고해상도 화면 대응).
+// 작은 목록 프로필은 네이버 CDN의 60px 썸네일을 사용한다.
 function getChannelListImageUrl(url) {
   const source = normalizeChannelImageUrl(url);
   try {
@@ -840,7 +841,6 @@ function applyTooltip() {
   );
   const themeToggleBtn = document.getElementById("theme-toggle-btn");
   const bookmarkBtn = document.getElementById("bookmark-btn");
-  const killAllInjectBtn = document.getElementById("killall-inject-btn");
 
   if (
     !controlSwitch &&
@@ -852,8 +852,7 @@ function applyTooltip() {
     !toggleFoldBtn &&
     !thumbnailToggleBtn &&
     !themeToggleBtn &&
-    !bookmarkBtn &&
-    !killAllInjectBtn
+    !bookmarkBtn
   ) {
     return;
   }
@@ -869,8 +868,7 @@ function applyTooltip() {
     hasTooltip(themeToggleBtn) &&
     hasTooltip(bookmarkBtn) &&
     hasTooltip(toggleFoldBtn) &&
-    hasTooltip(displayLimitSettingsBtn) &&
-    hasTooltip(killAllInjectBtn)
+    hasTooltip(displayLimitSettingsBtn)
   ) {
     return;
   }
@@ -918,15 +916,10 @@ function applyTooltip() {
   bookmarkTooltipText.className = "tooltip-text";
   bookmarkTooltipText.textContent = "북마크 목록";
 
-  const killAllInjectTooltipText = document.createElement("span");
-  killAllInjectTooltipText.className = "tooltip-text";
-  killAllInjectTooltipText.textContent = "모든 알림 끄기 버튼 표시";
-
   if (isFolded) {
     displayLimitSettingsTooltipText.classList.add("folded-tooltip-text");
     toggleFoldTooltipText.classList.add("folded-tooltip-text");
     bookmarkTooltipText.classList.add("folded-tooltip-text");
-    killAllInjectTooltipText.classList.add("folded-tooltip-text");
   }
 
   // 3. 툴팁 wrapper 역할을 할 클래스를 버튼 자체에 부여
@@ -940,7 +933,6 @@ function applyTooltip() {
   thumbnailToggleBtn.classList.add("thumbnail-toggle-tooltip");
   themeToggleBtn.classList.add("theme-toggle-tooltip");
   bookmarkBtn.classList.add("bookmark-tooltip");
-  killAllInjectBtn.classList.add("killall-inject-tooltip");
 
   // 4. 툴팁 텍스트를 버튼의 자식으로 추가
   controlSwitch.appendChild(controlSwitchTooltipText);
@@ -953,7 +945,6 @@ function applyTooltip() {
   thumbnailToggleBtn.appendChild(thumbnailToggleTooltipText);
   themeToggleBtn.appendChild(themeToggleTooltipText);
   bookmarkBtn.appendChild(bookmarkTooltipText);
-  killAllInjectBtn.appendChild(killAllInjectTooltipText);
 }
 
 /**
@@ -1115,7 +1106,6 @@ async function updateDonationAmounts() {
 document.addEventListener("DOMContentLoaded", async () => {
   await initializePopupTheme();
   initializeBookmark();
-  initializeKillAllToggle();
   initializeChannelNotificationSettings();
 
   requestAnimationFrame(() => {
@@ -6359,8 +6349,7 @@ function buildPanel() {
       // UI에서 해당 row 제거
       const row = btn.closest(".row");
       if (row) row.remove();
-      // 라이브 캐시/표시 재동기화가 필요하면 새로고침
-      // await refresh();
+      if (!panel.querySelector(".row")) await refresh({ refreshMetadata: false });
     }
   });
 
@@ -6369,8 +6358,7 @@ function buildPanel() {
 
   const wrapper = document.querySelector("#bookmarks-wrapper") || document.body;
 
-  // 북마크 기능 전체 on/off 스위치. 끄면 치지직 페이지에 북마크 버튼을 주입하지
-  // 않고, 팝업에서도 '추가/모두 지우기'를 비활성화한다.
+  // 북마크 기능을 끄면 목록과 추가/삭제 기능을 비활성화한다. 저장된 목록은 유지한다.
   const featureSwitch = document
     .querySelector("label.switch")
     .cloneNode(true);
@@ -6407,6 +6395,8 @@ function buildPanel() {
     )
   );
   header.querySelector("#add-bookmarks").innerHTML = addBookmarkSVG;
+  header.querySelector("#add-bookmarks").setAttribute("aria-label", "북마크 채널 선택");
+  header.querySelector("#add-bookmarks").title = "팔로잉 채널에서 북마크 선택";
 
   const isFolded = document.body.classList.contains("folded-view");
 
@@ -6478,7 +6468,7 @@ function addBookmark() {
   // 기능이 꺼져 있으면 추가 동선을 막는다.
   const toggle = document.getElementById("bookmark-feature-toggle");
   if (toggle && !toggle.checked) return;
-  window.open("https://chzzk.naver.com/following?tab=CHANNEL", "_blank");
+  followingChannelPicker?.open("bookmarks");
 }
 
 // 북마크 기능 on/off 상태를 팝업 UI에 반영.
@@ -6504,7 +6494,7 @@ function applyBookmarkFeatureState(enabled) {
   if (wrapper) wrapper.classList.toggle("bookmark-feature-off", !enabled);
 }
 
-async function refresh() {
+async function refresh({ refreshMetadata = true } = {}) {
   const panel = buildPanel();
   panel.textContent = "불러오는 중...";
 
@@ -6514,22 +6504,26 @@ async function refresh() {
   });
   applyBookmarkFeatureState(isBookmarkEnabled);
 
-  const res = await chrome.runtime.sendMessage({ type: "bookmark:list" });
+  const res = await chrome.runtime.sendMessage({ type: "bookmark:list", refresh: refreshMetadata });
+  if (!res?.ok) {
+    panel.textContent = res?.error || "북마크 목록을 불러오지 못했습니다. 다시 시도해주세요.";
+    return;
+  }
   const list = (res && res.bookmarks) || [];
 
   // 캐시된 라이브 상태 요청(필요 시 백그라운드가 자동 갱신)
   const liveRes = await chrome.runtime.sendMessage({
     type: "bookmark:liveStatus",
+    force: refreshMetadata,
   });
   const liveMap = (liveRes && liveRes.live) || {};
 
   panel.innerHTML = "";
+  panel.style.display = list.length ? "" : "flex";
   if (!list.length) {
     panel.appendChild(
       el("div", { id: "bookmarks-empty" }, "등록된 북마크가 없습니다")
     );
-    const bookmarkPanel = document.getElementById("bookmarks-panel");
-    bookmarkPanel.style.display = "flex";
     return;
   }
 
@@ -6585,11 +6579,7 @@ async function refresh() {
       el(
         "div",
         { class: "bookmark-channel-wrapper" },
-        el("img", {
-          class: "thumb",
-          src: b.image || "",
-          alt: `${b.name}_img` || "",
-        }),
+        Object.assign(createChannelListImage(b.image), { className: "thumb", alt: b.name || "" }),
         el("span", { class: "name" }, b.name || "")
       )
     );
@@ -6627,10 +6617,14 @@ function initializeChannelNotificationSettings() {
   const selectedCount = document.getElementById("channel-notification-selected-count");
   const selectedEmpty = document.getElementById("channel-notification-selected-empty");
   const selectedClear = document.getElementById("channel-notification-selected-clear");
+  const title = document.getElementById("channel-notification-settings-title");
+  const selectedLabel = document.getElementById("channel-notification-selected-label");
   const channelCheckboxes = new Map();
   const selectedRows = new Map();
   let channels = [];
+  let knownChannels = new Map();
   let selected = new Set();
+  let purpose = "notifications";
   let mode = "chzzk";
   let saving = false;
   let generation = 0;
@@ -6642,7 +6636,7 @@ function initializeChannelNotificationSettings() {
     for (const [id, checkbox] of channelCheckboxes) checkbox.checked = selected.has(id);
 
     const scrollTop = selectedList.scrollTop;
-    const channelsById = new Map(channels.map((channel) => [channel.id, channel]));
+    const channelsById = knownChannels;
     const fragment = document.createDocumentFragment();
     let revealRow;
     for (const id of selectedRows.keys()) {
@@ -6695,10 +6689,14 @@ function initializeChannelNotificationSettings() {
   };
 
   const render = () => {
-    const isCustom = mode === "custom";
+    const isBookmarks = purpose === "bookmarks";
+    const isCustom = isBookmarks || mode === "custom";
     const isEditing = isCustom && !wrapper.classList.contains("hidden");
     document.body.classList.toggle("channel-notification-editing", isEditing);
     wrapper.classList.toggle("is-custom", isEditing);
+    wrapper.classList.toggle("is-bookmark-picker", isBookmarks);
+    title.textContent = isBookmarks ? "북마크 채널 선택" : "채널 알림 설정";
+    selectedLabel.textContent = isBookmarks ? "북마크 채널" : "선택한 채널";
     custom.classList.toggle("hidden", !isCustom);
     selectedPanel.classList.toggle("hidden", !isCustom);
     modes.forEach((radio) => { radio.checked = radio.value === mode; });
@@ -6742,7 +6740,7 @@ function initializeChannelNotificationSettings() {
     wrapper.querySelector("fieldset").disabled = value;
     search.disabled = value;
     retry.disabled = value;
-    save.textContent = value ? "적용 중…" : "저장";
+    save.textContent = value ? "적용 중…" : purpose === "bookmarks" ? "북마크 저장" : "저장";
     render();
   };
 
@@ -6754,6 +6752,7 @@ function initializeChannelNotificationSettings() {
       if (currentGeneration !== generation) return;
       if (!response?.ok) throw new Error(response?.error || "팔로잉 채널을 불러오지 못했습니다.");
       channels = response.channels;
+      channels.forEach((channel) => knownChannels.set(channel.id, channel));
       loadStatus.textContent = channels.length ? "" : "팔로잉 채널이 없습니다.";
       render();
     } catch (error) {
@@ -6768,28 +6767,43 @@ function initializeChannelNotificationSettings() {
     generation++;
     wrapper.classList.add("hidden");
     wrapper.classList.remove("is-custom");
+    wrapper.classList.remove("is-bookmark-picker");
     document.body.classList.remove("channel-notification-editing");
-    opener.focus();
+    (purpose === "bookmarks" ? document.getElementById("add-bookmarks") : opener)?.focus();
   };
 
-  opener.addEventListener("click", async () => {
+  const open = async (nextPurpose = "notifications") => {
     if (saving) return;
+    purpose = nextPurpose;
     const currentGeneration = ++generation;
     saveStatus.textContent = "";
     loadStatus.textContent = "설정을 불러오는 중…";
     search.value = "";
     channels = [];
+    knownChannels = new Map();
     setSaving(true);
     try {
-      const data = await chrome.storage.local.get("channelNotificationSettings");
+      const data = purpose === "bookmarks"
+        ? await chrome.runtime.sendMessage({ type: "bookmark:list" })
+        : await chrome.storage.local.get("channelNotificationSettings");
       if (currentGeneration !== generation) return;
-      const settings = data.channelNotificationSettings || {};
-      mode = ["chzzk", "custom", "off"].includes(settings.mode) ? settings.mode : "chzzk";
-      selected = new Set(settings.channelIds || []);
+      if (purpose === "bookmarks") {
+        if (!data?.ok) throw new Error(data?.error || "북마크 목록을 불러오지 못했습니다.");
+        const bookmarks = data.bookmarks || [];
+        selected = new Set(bookmarks.map((bookmark) => bookmark.channelId));
+        knownChannels = new Map(bookmarks.map((bookmark) => [bookmark.channelId, {
+          id: bookmark.channelId, name: bookmark.name, image: bookmark.image,
+        }]));
+        mode = "custom";
+      } else {
+        const settings = data.channelNotificationSettings || {};
+        mode = ["chzzk", "custom", "off"].includes(settings.mode) ? settings.mode : "chzzk";
+        selected = new Set(settings.channelIds || []);
+      }
       // 저장된 모드와 너비를 확정한 뒤 같은 프레임에서 표시한다.
       wrapper.classList.remove("hidden");
       setSaving(false);
-      wrapper.querySelector('input[name="channel-notification-mode"]:checked').focus();
+      (purpose === "bookmarks" ? search : wrapper.querySelector('input[name="channel-notification-mode"]:checked')).focus();
       loadChannels(currentGeneration);
     } catch (error) {
       wrapper.classList.remove("hidden");
@@ -6797,7 +6811,9 @@ function initializeChannelNotificationSettings() {
       saveStatus.textContent = "설정을 불러오지 못했습니다. 창을 닫고 다시 시도해주세요.";
       save.disabled = true;
     }
-  });
+  };
+  opener.addEventListener("click", () => open());
+  followingChannelPicker = { open };
   modes.forEach((radio) => radio.addEventListener("change", () => {
     mode = radio.value;
     render();
@@ -6842,59 +6858,20 @@ function initializeChannelNotificationSettings() {
     saveStatus.textContent = "";
     setSaving(true);
     try {
-      const response = await chrome.runtime.sendMessage({
+      const response = await chrome.runtime.sendMessage(purpose === "bookmarks" ? {
+        type: "bookmark:saveSelection",
+        channelIds: [...selected],
+      } : {
         type: "SET_CHANNEL_NOTIFICATION_SETTINGS",
         settings: { mode, channelIds: [...selected] },
       });
       if (!response?.ok) throw new Error(response?.error || "설정을 저장하지 못했습니다.");
       setSaving(false);
       dismiss();
+      if (purpose === "bookmarks") refresh({ refreshMetadata: false });
     } catch (error) {
       setSaving(false);
       saveStatus.textContent = error.message;
-    }
-  });
-}
-
-// 팔로잉 페이지 "모든 알림 끄기" 버튼 주입 on/off (툴바 토글 아이콘)
-function initializeKillAllToggle() {
-  const btn = document.getElementById("killall-inject-btn");
-  if (!btn || btn.dataset.bound === "1") return;
-  btn.dataset.bound = "1";
-
-  const KEY = "isKillAllBtnEnabled";
-
-  const applyState = (enabled) => {
-    // enabled=true면 "표시함"(슬래시 숨김), false면 "표시 안 함"(슬래시 표시+흐리게)
-    btn.classList.toggle("off", !enabled);
-    btn.setAttribute("aria-pressed", String(enabled));
-  };
-
-  chrome.storage.local.get({ [KEY]: true }, (data) => {
-    applyState(data[KEY] !== false);
-  });
-
-  const toggle = async () => {
-    const { [KEY]: cur = true } = await chrome.storage.local.get({
-      [KEY]: true,
-    });
-    const next = cur === false; // 현재 off면 켜고, on이면 끔
-    await chrome.storage.local.set({ [KEY]: next });
-    applyState(next);
-  };
-
-  btn.addEventListener("click", toggle);
-  btn.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      toggle();
-    }
-  });
-
-  // 다른 곳에서 값이 바뀌어도 아이콘 상태 동기화
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes[KEY]) {
-      applyState(changes[KEY].newValue !== false);
     }
   });
 }

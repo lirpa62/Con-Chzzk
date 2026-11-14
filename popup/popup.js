@@ -6,18 +6,6 @@ const POPUP_THEME_STORAGE_KEY = "popupTheme";
 const POPUP_THEME_DARK = "dark";
 const POPUP_THEME_LIGHT = "light";
 
-// 채널 이미지 URL을 팝업(popup/ 디렉터리) 기준 경로로 정규화한다.
-// 값이 없거나, 과거 버전이 저장한 잘못된 상대경로("icon_128.png")인 경우
-// 팝업에서 보이는 "../icon_128.png"로 교정한다.
-function normalizeChannelImageUrl(url) {
-  const fallback = "../icon_128.png";
-  if (!url) return fallback;
-  if (/^https?:\/\//i.test(url)) return url; // 원격 이미지는 그대로
-  // 확장 루트의 기본 아이콘을 가리키는 다양한 표기를 팝업 기준 경로로 통일
-  if (/(^|\/)icon_128\.png$/.test(url)) return fallback;
-  return url;
-}
-
 const CHZZK_BASE_URL = "https://chzzk.naver.com";
 
 // 알림을 "읽음"으로 낙관적 표시(UI 즉시) + 배경에 영속화 요청.
@@ -620,6 +608,10 @@ const scheduleIdle = (cb) => {
 // *** 스토리지 변경 감시자 ***
 // chrome.storage.local에 있는 데이터가 변경될 때마다 이 함수가 자동으로 실행
 chrome.storage.onChanged.addListener((changes, namespace) => {
+  if (namespace === "local" && changes.chzzkBookmarks &&
+      document.body.classList.contains("bookmark-view")) {
+    refresh({ refreshMetadata: false });
+  }
   // 변경된 데이터 중에 'notificationHistory'가 있는지,
   // 그리고 'local' 스토리지에서 발생한 변경인지 확인
   if (
@@ -795,8 +787,8 @@ function applyTooltip() {
   removeTooltips();
 
   const controlSwitch = document.querySelector("#control-wrapper label.switch");
-  const offAllNotificationBtn = document.getElementById(
-    "off-all-notification-btn"
+  const channelNotificationSettingsBtn = document.getElementById(
+    "channel-notification-settings-btn"
   );
   const soundSettingsBtn = document.getElementById("sound-settings-open");
   const logpowerSettingsBtn = document.getElementById("logpower-settings-btn");
@@ -810,11 +802,10 @@ function applyTooltip() {
   );
   const themeToggleBtn = document.getElementById("theme-toggle-btn");
   const bookmarkBtn = document.getElementById("bookmark-btn");
-  const killAllInjectBtn = document.getElementById("killall-inject-btn");
 
   if (
     !controlSwitch &&
-    !offAllNotificationBtn &&
+    !channelNotificationSettingsBtn &&
     !logpowerSettingsBtn &&
     !soundSettingsBtn &&
     !settingsBtn &&
@@ -822,8 +813,7 @@ function applyTooltip() {
     !toggleFoldBtn &&
     !thumbnailToggleBtn &&
     !themeToggleBtn &&
-    !bookmarkBtn &&
-    !killAllInjectBtn
+    !bookmarkBtn
   ) {
     return;
   }
@@ -831,7 +821,7 @@ function applyTooltip() {
   // 1. 이미 툴팁이 내부에 추가되었는지 확인하여 중복 실행을 방지
   if (
     hasTooltip(controlSwitch) &&
-    hasTooltip(offAllNotificationBtn) &&
+    hasTooltip(channelNotificationSettingsBtn) &&
     hasTooltip(logpowerSettingsBtn) &&
     hasTooltip(soundSettingsBtn) &&
     hasTooltip(settingsBtn) &&
@@ -839,8 +829,7 @@ function applyTooltip() {
     hasTooltip(themeToggleBtn) &&
     hasTooltip(bookmarkBtn) &&
     hasTooltip(toggleFoldBtn) &&
-    hasTooltip(displayLimitSettingsBtn) &&
-    hasTooltip(killAllInjectBtn)
+    hasTooltip(displayLimitSettingsBtn)
   ) {
     return;
   }
@@ -852,9 +841,9 @@ function applyTooltip() {
   controlSwitchTooltipText.className = "tooltip-text";
   controlSwitchTooltipText.textContent = "모든 브라우저 알림 켜기/끄기";
 
-  const offAllNotificationTooltipText = document.createElement("span");
-  offAllNotificationTooltipText.className = "tooltip-text";
-  offAllNotificationTooltipText.textContent = "모든 팔로우 스트리머 알림 끄기";
+  const channelNotificationSettingsTooltipText = document.createElement("span");
+  channelNotificationSettingsTooltipText.className = "tooltip-text";
+  channelNotificationSettingsTooltipText.textContent = "채널 알림 설정";
 
   const soundSettingsTooltipText = document.createElement("span");
   soundSettingsTooltipText.className = "tooltip-text";
@@ -888,20 +877,15 @@ function applyTooltip() {
   bookmarkTooltipText.className = "tooltip-text";
   bookmarkTooltipText.textContent = "북마크 목록";
 
-  const killAllInjectTooltipText = document.createElement("span");
-  killAllInjectTooltipText.className = "tooltip-text";
-  killAllInjectTooltipText.textContent = "모든 알림 끄기 버튼 표시";
-
   if (isFolded) {
     displayLimitSettingsTooltipText.classList.add("folded-tooltip-text");
     toggleFoldTooltipText.classList.add("folded-tooltip-text");
     bookmarkTooltipText.classList.add("folded-tooltip-text");
-    killAllInjectTooltipText.classList.add("folded-tooltip-text");
   }
 
   // 3. 툴팁 wrapper 역할을 할 클래스를 버튼 자체에 부여
   controlSwitch.classList.add("control-switch-tooltip");
-  offAllNotificationBtn.classList.add("off-all-notification-tooltip");
+  channelNotificationSettingsBtn.classList.add("channel-notification-settings-tooltip");
   logpowerSettingsBtn.classList.add("logpower-settings-tooltip");
   soundSettingsBtn.classList.add("sound-settings-tooltip");
   settingsBtn.classList.add("settings-tooltip");
@@ -910,11 +894,10 @@ function applyTooltip() {
   thumbnailToggleBtn.classList.add("thumbnail-toggle-tooltip");
   themeToggleBtn.classList.add("theme-toggle-tooltip");
   bookmarkBtn.classList.add("bookmark-tooltip");
-  killAllInjectBtn.classList.add("killall-inject-tooltip");
 
   // 4. 툴팁 텍스트를 버튼의 자식으로 추가
   controlSwitch.appendChild(controlSwitchTooltipText);
-  offAllNotificationBtn.appendChild(offAllNotificationTooltipText);
+  channelNotificationSettingsBtn.appendChild(channelNotificationSettingsTooltipText);
   logpowerSettingsBtn.appendChild(logpowerSettingsTooltipText);
   soundSettingsBtn.appendChild(soundSettingsTooltipText);
   settingsBtn.appendChild(settingsTooltipText);
@@ -923,7 +906,6 @@ function applyTooltip() {
   thumbnailToggleBtn.appendChild(thumbnailToggleTooltipText);
   themeToggleBtn.appendChild(themeToggleTooltipText);
   bookmarkBtn.appendChild(bookmarkTooltipText);
-  killAllInjectBtn.appendChild(killAllInjectTooltipText);
 }
 
 /**
@@ -1084,12 +1066,25 @@ async function updateDonationAmounts() {
 // 팝업이 열릴 때마다 모든 상태를 확인하고 UI를 렌더링
 document.addEventListener("DOMContentLoaded", async () => {
   await initializePopupTheme();
+  const resume = await takePopupResumeState();
+  if (resume?.filter) currentFilter = resume.filter;
   initializeBookmark();
-  initializeKillAllToggle();
+  if (resume?.view === "bookmarks") document.getElementById("bookmark-btn").click();
+  document.getElementById("channel-notification-settings-btn")?.addEventListener(
+    "click", () => openFollowingChannelPicker("notifications")
+  );
 
-  requestAnimationFrame(() => {
-    renderNotificationCenter(); // await 제거
+  requestAnimationFrame(async () => {
+    const rendered = renderNotificationCenter();
     initializeFoldToggle(); // await 제거
+    if (resume) {
+      await rendered;
+      // 이전에 펼쳐 본 가상 목록 범위까지 복원한 뒤 스크롤을 적용한다.
+      while (virtualState.rendered < Math.min(virtualState.max, resume.renderedCount || 0)) {
+        renderNextChunk();
+      }
+      document.getElementById("notification-list").scrollTop = resume.scrollTop || 0;
+    }
   });
 
   checkLoginStatus();
@@ -1207,9 +1202,6 @@ async function checkLoginStatus() {
     "notification-check-wrapper"
   );
   const settingsWrapper = document.getElementById("settings-wrapper");
-  const offAllNotificationWrapper = document.getElementById(
-    "off-all-notification-check-wrapper"
-  );
 
   const testBtn = document.getElementById("test-btn");
   if (testBtn) {
@@ -1222,94 +1214,6 @@ async function checkLoginStatus() {
   if (closeBtn) {
     closeBtn.addEventListener("click", () => {
       notificationCheckWrapper.style.display = "none";
-    });
-  }
-
-  const closeOffAllNotificationBtn = document.querySelector(
-    "#off-all-notification-check .close-btn"
-  );
-  if (closeOffAllNotificationBtn) {
-    closeOffAllNotificationBtn.addEventListener("click", () => {
-      offAllNotificationWrapper.style.display = "none";
-    });
-  }
-
-  const offAllNotificationBtn = document.getElementById(
-    "off-all-notification-btn"
-  );
-  if (offAllNotificationBtn) {
-    offAllNotificationBtn.addEventListener("click", () => {
-      offAllNotificationWrapper.style.display = "flex";
-    });
-  }
-
-  const offAllNotificationConfirmBtn = document.getElementById(
-    "off-all-notification-confrim-btn"
-  );
-  if (offAllNotificationConfirmBtn) {
-    offAllNotificationConfirmBtn.addEventListener("click", async () => {
-      const originalButtonText = offAllNotificationConfirmBtn.textContent;
-
-      try {
-        const tabs = await chrome.tabs.query({
-          active: true,
-          url: "https://chzzk.naver.com/*",
-        });
-
-        if (tabs.length === 0) {
-          alert("알림을 끄기 위해 치지직 탭을 먼저 열어주세요.");
-          offAllNotificationWrapper.style.display = "none";
-          return; // 함수를 여기서 종료
-        }
-
-        const chzzkTabId = tabs[0].id;
-
-        // --- 핸드셰이크 로직 시작 ---
-        try {
-          // 1. "준비됐니?" 라고 PING 메시지를 보냄
-          const response = await chrome.tabs.sendMessage(chzzkTabId, {
-            type: "PING",
-          });
-          // 2. "준비됐다"는 응답을 확인
-          if (response?.status !== "ready") {
-            throw new Error(
-              "content.js가 응답했지만, 준비되지 않은 상태입니다."
-            );
-          }
-        } catch (e) {
-          // PING 메시지 전송에 실패하면 (연결 오류 등), 사용자에게 알리고 작업을 중단
-          console.error("Content script 연결 실패:", e.message);
-          alert(
-            "치지직 페이지가 아직 로딩 중입니다. 잠시 후 다시 시도하거나 페이지를 새로고침 해주세요."
-          );
-          return; // 함수를 여기서 종료
-        }
-
-        // 2. 버튼을 비활성화하고 텍스트를 변경해 처리 중임을 알림
-        closeOffAllNotificationBtn.style.visibility = "hidden";
-        offAllNotificationConfirmBtn.disabled = true;
-        offAllNotificationConfirmBtn.textContent = "처리 중...";
-
-        // 핸드셰이크에 성공했으므로, 이제 안전하게 실제 명령을 보냄
-        // 3. 찾은 탭(content.js)으로 메시지를 보냄
-        chrome.tabs.sendMessage(chzzkTabId, {
-          type: "TURN_OFF_ALL_NOTIFICATIONS",
-        });
-
-        // 메시지를 보낸 후 1.5초 정도 기다렸다가 창을 닫아
-        // 사용자에게 작업이 시작되었음을 인지시킴
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-      } catch (error) {
-        console.error("알림을 끄는 도중 에러 발생:", error);
-      } finally {
-        // 4. 작업이 성공하든 실패하든, 버튼 상태를 원래대로 복구
-        closeOffAllNotificationBtn.style.visibility = "visible";
-        offAllNotificationConfirmBtn.disabled = false;
-        offAllNotificationConfirmBtn.textContent = originalButtonText;
-
-        // 5. 모든 작업이 끝난 후 확인 창을 닫음
-        offAllNotificationWrapper.style.display = "none";
-      }
     });
   }
 
@@ -1505,17 +1409,30 @@ function setupToggle(toggleId, storageKey) {
   // 토글 상태 변경 시 이벤트 처리
   toggleElement.addEventListener("change", (event) => {
     const isPaused = !event.target.checked;
-    // 동적 키를 사용하여 올바른 스토리지 키에 값을 저장
-    chrome.storage.local.set({ [storageKey]: isPaused });
+    const changes = { [storageKey]: isPaused };
+
+    // 점검 사이에 OFF→ON 하더라도 켜기 전에 시작한 방송은 뒤늦게 알리지 않는다.
+    if (
+      !isPaused &&
+      ["isPaused", "isLivePaused", "isLiveKeepPaused"].includes(storageKey)
+    ) {
+      changes.liveBrowserEnabledAt = Date.now();
+      if (storageKey === "isLiveKeepPaused") {
+        changes.liveHistoryEnabledAt = changes.liveBrowserEnabledAt;
+      }
+    }
 
     if (storageKey.includes("Keep")) {
       const newToggleId = toggleId.replace("-keep", "");
       const newToggleElement = document.getElementById(newToggleId);
       const newStorageKey = storageKey.replace("Keep", "");
 
-      chrome.storage.local.set({ [newStorageKey]: isPaused });
+      changes[newStorageKey] = isPaused;
       newToggleElement.checked = !isPaused;
     }
+
+    // 설정과 기준 시각을 함께 저장해 점검이 중간 상태를 읽지 않도록 한다.
+    chrome.storage.local.set(changes);
   });
 }
 
@@ -3516,6 +3433,7 @@ async function renderNotificationCenter(options = { resetScroll: false }) {
       "keydown",
       (e) => {
         // 오버레이/라이트박스 등 다른 UI가 키를 쓰는 경우엔 기본 흐름 존중
+        if (document.body.classList.contains("bookmark-view")) return;
         if (isTypingContext(document.activeElement)) return;
 
         // --- Shift 조합: 즉시 점프 ---
@@ -5871,7 +5789,7 @@ async function loadSoundSettings() {
 }
 
 // 전역(마스터) 기본값/로드/세이브
-const DEFAULT_SOUND_GLOBAL = { enabled: true, volume: 1.0 };
+const DEFAULT_SOUND_GLOBAL = { enabled: false, volume: 1.0 };
 
 async function loadSoundGlobal() {
   const { soundGlobal = DEFAULT_SOUND_GLOBAL } = await chrome.storage.local.get(
@@ -6315,8 +6233,7 @@ function buildPanel() {
       // UI에서 해당 row 제거
       const row = btn.closest(".row");
       if (row) row.remove();
-      // 라이브 캐시/표시 재동기화가 필요하면 새로고침
-      // await refresh();
+      if (!panel.querySelector(".row")) await refresh({ refreshMetadata: false });
     }
   });
 
@@ -6325,8 +6242,7 @@ function buildPanel() {
 
   const wrapper = document.querySelector("#bookmarks-wrapper") || document.body;
 
-  // 북마크 기능 전체 on/off 스위치. 끄면 치지직 페이지에 북마크 버튼을 주입하지
-  // 않고, 팝업에서도 '추가/모두 지우기'를 비활성화한다.
+  // 북마크 기능을 끄면 목록과 추가/삭제 기능을 비활성화한다. 저장된 목록은 유지한다.
   const featureSwitch = document
     .querySelector("label.switch")
     .cloneNode(true);
@@ -6363,6 +6279,8 @@ function buildPanel() {
     )
   );
   header.querySelector("#add-bookmarks").innerHTML = addBookmarkSVG;
+  header.querySelector("#add-bookmarks").setAttribute("aria-label", "북마크 채널 선택 (새 창)");
+  header.querySelector("#add-bookmarks").title = "팔로잉 채널에서 북마크 선택 (새 창)";
 
   const isFolded = document.body.classList.contains("folded-view");
 
@@ -6374,7 +6292,10 @@ function buildPanel() {
   closeBtn.querySelector(".close-btn").style.right = "0";
   closeBtn.querySelector(".close-btn").style.top = "20px";
 
-  closeBtn.addEventListener("click", () => wrapper.classList.add("hidden"));
+  closeBtn.addEventListener("click", () => {
+    wrapper.classList.add("hidden");
+    document.body.classList.remove("bookmark-view");
+  });
 
   const h1 = document.createElement("h1");
   h1.textContent = "북마크 목록";
@@ -6430,11 +6351,41 @@ function linkset(channelId) {
   ];
 }
 
+// 창 생성은 팝업이 포커스를 잃어 닫혀도 완료되도록 백그라운드에 맡긴다.
+async function openFollowingChannelPicker(purpose) {
+  try {
+    const parent = await chrome.windows.getCurrent();
+    const response = await chrome.runtime.sendMessage({
+      type: "OPEN_FOLLOWING_CHANNEL_PICKER", purpose,
+      returnTo: {
+        windowId: parent.id,
+        view: document.body.classList.contains("bookmark-view") ? "bookmarks" : "notifications",
+        filter: currentFilter,
+        scrollTop: document.getElementById("notification-list").scrollTop,
+        renderedCount: virtualState.rendered,
+      },
+    });
+    if (!response?.ok) throw new Error(response?.error || "채널 선택 창을 열지 못했습니다.");
+  } catch (error) {
+    alert(error.message);
+  }
+}
+
+async function takePopupResumeState() {
+  const parent = await chrome.windows.getCurrent();
+  const key = `popupResume:${parent.id}`;
+  const { [key]: resume } = await chrome.storage.session.get(key);
+  if (!resume) return null;
+  await chrome.storage.session.remove(key);
+  // 자동 복귀가 중단된 뒤 훗날 수동으로 연 팝업에는 적용하지 않는다.
+  return Date.now() - resume.createdAt < 10000 ? resume : null;
+}
+
 function addBookmark() {
   // 기능이 꺼져 있으면 추가 동선을 막는다.
   const toggle = document.getElementById("bookmark-feature-toggle");
   if (toggle && !toggle.checked) return;
-  window.open("https://chzzk.naver.com/following?tab=CHANNEL", "_blank");
+  openFollowingChannelPicker("bookmarks");
 }
 
 // 북마크 기능 on/off 상태를 팝업 UI에 반영.
@@ -6460,7 +6411,7 @@ function applyBookmarkFeatureState(enabled) {
   if (wrapper) wrapper.classList.toggle("bookmark-feature-off", !enabled);
 }
 
-async function refresh() {
+async function refresh({ refreshMetadata = true } = {}) {
   const panel = buildPanel();
   panel.textContent = "불러오는 중...";
 
@@ -6470,22 +6421,26 @@ async function refresh() {
   });
   applyBookmarkFeatureState(isBookmarkEnabled);
 
-  const res = await chrome.runtime.sendMessage({ type: "bookmark:list" });
+  const res = await chrome.runtime.sendMessage({ type: "bookmark:list", refresh: refreshMetadata });
+  if (!res?.ok) {
+    panel.textContent = res?.error || "북마크 목록을 불러오지 못했습니다. 다시 시도해주세요.";
+    return;
+  }
   const list = (res && res.bookmarks) || [];
 
   // 캐시된 라이브 상태 요청(필요 시 백그라운드가 자동 갱신)
   const liveRes = await chrome.runtime.sendMessage({
     type: "bookmark:liveStatus",
+    force: refreshMetadata,
   });
   const liveMap = (liveRes && liveRes.live) || {};
 
   panel.innerHTML = "";
+  panel.style.display = list.length ? "" : "flex";
   if (!list.length) {
     panel.appendChild(
       el("div", { id: "bookmarks-empty" }, "등록된 북마크가 없습니다")
     );
-    const bookmarkPanel = document.getElementById("bookmarks-panel");
-    bookmarkPanel.style.display = "flex";
     return;
   }
 
@@ -6541,11 +6496,7 @@ async function refresh() {
       el(
         "div",
         { class: "bookmark-channel-wrapper" },
-        el("img", {
-          class: "thumb",
-          src: b.image || "",
-          alt: `${b.name}_img` || "",
-        }),
+        Object.assign(createChannelListImage(b.image), { className: "thumb", alt: b.name || "" }),
         el("span", { class: "name" }, b.name || "")
       )
     );
@@ -6558,48 +6509,6 @@ async function clearAll() {
   refresh();
 }
 
-// 팔로잉 페이지 "모든 알림 끄기" 버튼 주입 on/off (툴바 토글 아이콘)
-function initializeKillAllToggle() {
-  const btn = document.getElementById("killall-inject-btn");
-  if (!btn || btn.dataset.bound === "1") return;
-  btn.dataset.bound = "1";
-
-  const KEY = "isKillAllBtnEnabled";
-
-  const applyState = (enabled) => {
-    // enabled=true면 "표시함"(슬래시 숨김), false면 "표시 안 함"(슬래시 표시+흐리게)
-    btn.classList.toggle("off", !enabled);
-    btn.setAttribute("aria-pressed", String(enabled));
-  };
-
-  chrome.storage.local.get({ [KEY]: true }, (data) => {
-    applyState(data[KEY] !== false);
-  });
-
-  const toggle = async () => {
-    const { [KEY]: cur = true } = await chrome.storage.local.get({
-      [KEY]: true,
-    });
-    const next = cur === false; // 현재 off면 켜고, on이면 끔
-    await chrome.storage.local.set({ [KEY]: next });
-    applyState(next);
-  };
-
-  btn.addEventListener("click", toggle);
-  btn.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      toggle();
-    }
-  });
-
-  // 다른 곳에서 값이 바뀌어도 아이콘 상태 동기화
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes[KEY]) {
-      applyState(changes[KEY].newValue !== false);
-    }
-  });
-}
 
 function initializeBookmark() {
   const btn = document.getElementById("bookmark-btn");
@@ -6611,6 +6520,7 @@ function initializeBookmark() {
 
   const open = (e) => {
     e.preventDefault();
+    document.body.classList.add("bookmark-view");
     wrapper.classList.remove("hidden");
     queueMicrotask(() => refresh());
   };

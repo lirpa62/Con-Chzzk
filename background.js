@@ -31,10 +31,17 @@ const DAILY_OPENING_ALARM = "daily-opening";
 const SUBSCRIPTION_GIFT_STATUS_KEY = "subscriptionGiftStatus";
 const SUPPRESS_INITIAL_NOTIFICATIONS_KEY = "suppressInitialNotifications";
 const FIRST_INSTALL_CUTOFF_KEY = "firstInstallCutoffMs";
+const CHANNEL_NOTIFICATION_SETTINGS_KEY = "channelNotificationSettings";
+const CHANNEL_NOTIFICATION_STATE_KEY = "channelNotificationState";
+const DEFAULT_CHANNEL_POLICY_KEY = "chzzk:0:0:0";
 
 const BOOKMARK_LIVE_KEY = "bookmarkLive";
 const BOOKMARK_REFRESH_ALARM = "bookmarkLiveRefresh";
 const BOOKMARK_LIVE_TTL_MS = 60 * 1000; // 1분
+const BOOKMARK_STORE_KEY = "chzzkBookmarks";
+const BOOKMARK_METADATA_UPDATED_KEY = "bookmarkMetadataUpdatedAt";
+let bookmarkMutationQueue = Promise.resolve();
+let bookmarkMetadataRefresh = null;
 
 const CHZZK_URL = "https://chzzk.naver.com";
 const AUTH_COOKIE_NAME = "NID_AUT";
@@ -1066,6 +1073,14 @@ async function cleanupOpeningSnapshots({
 
 // --- 확장 프로그램 설치 시 알람 생성 ---
 chrome.runtime.onInstalled.addListener(async (details) => {
+  // 첫 점검 알람이나 네트워크 요청보다 먼저 설치 시각을 확정한다.
+  if (details.reason === "install") {
+    await chrome.storage.local.set({
+      [SUPPRESS_INITIAL_NOTIFICATIONS_KEY]: true,
+      [FIRST_INSTALL_CUTOFF_KEY]: Date.now(),
+    });
+  }
+
   chrome.alarms.create(CHECK_ALARM_NAME, {
     periodInMinutes: 1,
     when: Date.now() + 1000,
@@ -1080,13 +1095,6 @@ chrome.runtime.onInstalled.addListener(async (details) => {
     await showUpdateBannerInOpenTabs();
     updateUnreadCountBadge().catch((error) => {
       console.warn("Failed to update unread badge after update:", error);
-    });
-  }
-
-  if (details.reason === "install") {
-    await chrome.storage.local.set({
-      [SUPPRESS_INITIAL_NOTIFICATIONS_KEY]: true,
-      [FIRST_INSTALL_CUTOFF_KEY]: Date.now(),
     });
   }
 
@@ -1443,7 +1451,7 @@ function clamp(v, min = 0, max = 1) {
 }
 
 // 전역(마스터) 기본값/로드
-const DEFAULT_SOUND_GLOBAL = { enabled: true, volume: 1.0 };
+const DEFAULT_SOUND_GLOBAL = { enabled: false, volume: 1.0 };
 async function getSoundGlobal() {
   const { soundGlobal = DEFAULT_SOUND_GLOBAL } =
     await chrome.storage.local.get("soundGlobal");
@@ -1680,17 +1688,86 @@ function makeSubscriptionGiftExpiringText(item) {
 }
 
 async function getBookmarks() {
-  return new Promise((resolve) =>
-    chrome.storage.local.get(["chzzkBookmarks"], (res) =>
-      resolve(res["chzzkBookmarks"] || []),
-    ),
-  );
+  const store = await chrome.storage.local.get(BOOKMARK_STORE_KEY);
+  return Array.isArray(store[BOOKMARK_STORE_KEY]) ? store[BOOKMARK_STORE_KEY] : [];
 }
 
-async function setBookmarks(list) {
-  return new Promise((resolve) =>
-    chrome.storage.local.set({ chzzkBookmarks: list }, () => resolve(true)),
-  );
+function mutateBookmarks(update) {
+  const pending = bookmarkMutationQueue.then(async () => {
+    const current = await getBookmarks();
+    const next = update(current);
+    if (JSON.stringify(next) !== JSON.stringify(current)) {
+      await chrome.storage.local.set({ [BOOKMARK_STORE_KEY]: next });
+    }
+    return next;
+  });
+  bookmarkMutationQueue = pending.catch(() => {});
+  return pending;
+}
+
+function mergeBookmarkMetadata(list, channels) {
+  return list.map((bookmark) => {
+    const channel = channels.get(bookmark.channelId);
+    if (!channel) return bookmark;
+    return {
+      ...bookmark,
+      name: channel.name || bookmark.name,
+      image: channel.image === undefined ? bookmark.image : channel.image || "",
+    };
+  });
+}
+
+async function refreshBookmarkMetadata(force = false) {
+  if (!force) {
+    const stored = await chrome.storage.local.get(BOOKMARK_METADATA_UPDATED_KEY);
+    if (Date.now() - (stored[BOOKMARK_METADATA_UPDATED_KEY] || 0) < BOOKMARK_LIVE_TTL_MS) return;
+  }
+  if (bookmarkMetadataRefresh) return bookmarkMetadataRefresh;
+  const pending = (async () => {
+    const list = await getBookmarks();
+    const channels = new Map();
+    const ids = [...new Set(list.map((bookmark) => bookmark.channelId))];
+    for (let i = 0; i < ids.length; i += 4) {
+      await Promise.all(ids.slice(i, i + 4).map(async (id) => {
+        try {
+          const channel = await fetchChannelInfo(id);
+          if (channel) channels.set(id, { name: channel.channelName, image: channel.channelImageUrl });
+        } catch (error) {
+          console.warn(`[bookmark] Channel metadata lookup failed: ${id}`, error);
+        }
+      }));
+    }
+    if (channels.size) {
+      // 조회 중 삭제/추가된 북마크를 덮어쓰지 않고, 현재 저장된 목록에만 병합한다.
+      await mutateBookmarks((current) => mergeBookmarkMetadata(current, channels));
+      await chrome.storage.local.set({ [BOOKMARK_METADATA_UPDATED_KEY]: Date.now() });
+    }
+  })();
+  bookmarkMetadataRefresh = pending;
+  try {
+    await pending;
+  } finally {
+    if (bookmarkMetadataRefresh === pending) bookmarkMetadataRefresh = null;
+  }
+}
+
+async function saveBookmarkSelection(channelIds) {
+  const { isBookmarkEnabled = true } = await chrome.storage.local.get("isBookmarkEnabled");
+  if (!isBookmarkEnabled) throw new Error("북마크 기능을 켠 뒤 다시 시도해주세요.");
+  const ids = [...new Set((Array.isArray(channelIds) ? channelIds : [])
+    .filter((id) => typeof id === "string" && id.length > 0))];
+  if (ids.length === 0) return mutateBookmarks(() => []);
+  const following = await getFollowingChannelsForSettings();
+  const channels = new Map(following.map((channel) => [channel.id, channel]));
+  return mutateBookmarks((current) => {
+    const existing = new Map(current.map((bookmark) => [bookmark.channelId, bookmark]));
+    return ids.map((id) => {
+      const channel = channels.get(id);
+      const bookmark = existing.get(id);
+      if (!channel && !bookmark) throw new Error("팔로잉 목록이 변경되었습니다. 목록을 다시 불러와주세요.");
+      return channel ? { ...bookmark, channelId: id, name: channel.name, image: channel.image } : bookmark;
+    });
+  });
 }
 
 async function fetchLiveOpenMap(
@@ -1716,14 +1793,15 @@ async function fetchLiveOpenMap(
 }
 
 async function refreshBookmarkLiveStatus(force = false) {
+  await refreshBookmarkMetadata();
   const prev = await chrome.storage.local.get([BOOKMARK_LIVE_KEY]);
   const cache = prev[BOOKMARK_LIVE_KEY] || { updatedAt: 0, data: {} };
   const fresh = Date.now() - cache.updatedAt < BOOKMARK_LIVE_TTL_MS;
 
-  if (fresh && !force) return cache.data;
-
   const list = await getBookmarks();
   const ids = [...new Set(list.map((b) => b.channelId))];
+  if (fresh && !force && ids.length === Object.keys(cache.data).length &&
+      ids.every((id) => Object.hasOwn(cache.data, id))) return cache.data;
   if (ids.length === 0) {
     const empty = { updatedAt: Date.now(), data: {} };
     await chrome.storage.local.set({ [BOOKMARK_LIVE_KEY]: empty });
@@ -3194,6 +3272,7 @@ function maybeEmitCategoryChange({
   isCategoryPaused,
   liveContent,
   isPrime,
+  notify = (fn) => fn(),
 }) {
   const prev = norm(prevCategory);
   const cur = norm(curCategory);
@@ -3226,8 +3305,10 @@ function maybeEmitCategoryChange({
   );
   notifications.push(obj);
   if (!isPaused && !isCategoryPaused) {
-    createCategoryChangeNotification(obj, prevCategory, curCategory);
-    playSoundFor("category");
+    notify(() => {
+      createCategoryChangeNotification(obj, prevCategory, curCategory);
+      playSoundFor("category");
+    }, ["isCategoryPaused"]);
   }
 }
 
@@ -3245,6 +3326,7 @@ function maybeEmitTitleChange({
   liveContent,
   currentCategoryUrl,
   isPrime,
+  notify = (fn) => fn(),
 }) {
   const prev = norm(prevTitle);
   const cur = norm(curTitle);
@@ -3276,8 +3358,10 @@ function maybeEmitTitleChange({
   );
   notifications.push(obj);
   if (!isPaused && !isLiveTitlePaused) {
-    createLiveTitleChangeNotification(obj, prevTitle, curTitle);
-    playSoundFor("liveTitle");
+    notify(() => {
+      createLiveTitleChangeNotification(obj, prevTitle, curTitle);
+      playSoundFor("liveTitle");
+    }, ["isLiveTitlePaused"]);
   }
 }
 
@@ -3299,6 +3383,7 @@ function maybeEmitComboChange({
   isLiveTitlePaused,
   liveContent,
   isPrime,
+  notify = (fn) => fn(),
 }) {
   const prevC = norm(prevCategory),
     curC = norm(curCategory);
@@ -3334,27 +3419,129 @@ function maybeEmitComboChange({
   notifications.push(obj);
 
   if (!isPaused && !(isCategoryPaused && isLiveTitlePaused)) {
-    createCategoryAndLiveTitleChangeNotification(
-      obj,
-      prevCategory,
-      curCategory,
-      prevTitle,
-      curTitle,
-    );
-    playSoundFor("combo");
+    notify(() => {
+      createCategoryAndLiveTitleChangeNotification(
+        obj,
+        prevCategory,
+        curCategory,
+        prevTitle,
+        curTitle,
+      );
+      playSoundFor("combo");
+    }, ["isCategoryPaused", "isLiveTitlePaused"]);
   }
   return true;
 }
 
+function normalizeChannelNotificationSettings(value = {}) {
+  return {
+    mode: ["chzzk", "custom", "off"].includes(value?.mode) ? value.mode : "chzzk",
+    channelIds: [...new Set((Array.isArray(value?.channelIds) ? value.channelIds : [])
+      .filter((id) => typeof id === "string" && id.length > 0))],
+    modeChangedAt: Number(value?.modeChangedAt) || 0,
+    channelEnabledAt: value?.channelEnabledAt || {},
+  };
+}
+
+function resolveChannelNotifications(
+  followingList, rawSettings, previous = {}, firstInstallCutoffMs = 0, isInitialSync = false,
+) {
+  const settings = normalizeChannelNotificationSettings(rawSettings);
+  const selected = new Set(settings.channelIds);
+  const state = {};
+  const following = followingList.map((item) => {
+    const { channel } = item;
+    const id = channel.channelId;
+    const enabled = settings.mode === "custom" ? selected.has(id)
+      : settings.mode === "chzzk" && !!channel.personalData?.following?.notification;
+    const selectedAt = settings.mode === "custom" ? Number(settings.channelEnabledAt[id]) || 0 : 0;
+    const baseKey = `${settings.mode}:${settings.modeChangedAt}:${selectedAt}`;
+    const prev = previous[id];
+    // 최초 목록의 조회 재시도에는 설치 시각을 쓰되, 나중에 팔로우한 채널은 현재 방송을 기준선으로 둔다.
+    const installedFollowing = prev?.installedFollowing ?? isInitialSync;
+    // 치지직 OFF→ON도 감지한다. 기존 사용자에게 기본 모드를 도입할 때는 기준선을 유지한다.
+    const activatedAt = enabled && prev && prev.baseKey === baseKey && !prev.enabled
+      ? Date.now() : (prev?.baseKey === baseKey ? prev.activatedAt || 0 : 0);
+    const policyKey = `${baseKey}:${activatedAt}`;
+    state[id] = { enabled, baseKey, activatedAt, installedFollowing };
+    return {
+      ...item,
+      channel: {
+        ...channel,
+        notificationPolicyKey: policyKey,
+        notificationEnabledAt: Math.max(firstInstallCutoffMs, settings.modeChangedAt, selectedAt, activatedAt),
+        notificationActivationIsExplicit: activatedAt === 0 &&
+          ((installedFollowing && firstInstallCutoffMs > 0) || settings.modeChangedAt > 0 || selectedAt > 0),
+        personalData: {
+          ...channel.personalData,
+          following: { ...channel.personalData?.following, notification: enabled },
+        },
+      },
+    };
+  });
+  return { following, state };
+}
+
+function needsChannelNotificationBaseline(previous, channel) {
+  return !previous || (previous.notificationPolicyKey || DEFAULT_CHANNEL_POLICY_KEY) !==
+    (channel.notificationPolicyKey || DEFAULT_CHANNEL_POLICY_KEY);
+}
+
+async function getFollowingChannelsForSettings() {
+  const channels = new Map();
+  for (let page = 0, totalPage = 1; page < totalPage; page++) {
+    const response = await fetchWithRetry(
+      `https://api.chzzk.naver.com/service/v1/channels/followings?size=100&page=${page}`,
+    );
+    const data = await response.json();
+    if (data.code !== 200 || !Array.isArray(data.content?.followingList)) {
+      throw new Error("치지직 로그인 상태를 확인한 뒤 다시 시도해주세요.");
+    }
+    totalPage = data.content.totalPage || 1;
+    for (const { channel, streamer } of data.content.followingList) {
+      if (!channel?.channelId) continue;
+      channels.set(channel.channelId, {
+        id: channel.channelId,
+        name: channel.channelName || channel.channelId,
+        image: channel.channelImageUrl || "",
+        chzzkEnabled: !!channel.personalData?.following?.notification,
+        live: !!streamer?.openLive,
+      });
+    }
+  }
+  await mutateBookmarks((current) => mergeBookmarkMetadata(current, channels));
+  return [...channels.values()].sort((a, b) => a.name.localeCompare(b.name, "ko"));
+}
+
+async function saveChannelNotificationSettings(value) {
+  // 점검 도중 정책이 바뀌어 이전 설정의 알림이 뒤늦게 발송되지 않도록 직렬화한다.
+  while (isChecking) await sleep(100);
+  isChecking = true;
+  try {
+    const stored = await chrome.storage.local.get(CHANNEL_NOTIFICATION_SETTINGS_KEY);
+    const previous = normalizeChannelNotificationSettings(stored[CHANNEL_NOTIFICATION_SETTINGS_KEY]);
+    const next = normalizeChannelNotificationSettings(value);
+    const now = Date.now();
+    next.modeChangedAt = previous.mode === next.mode ? previous.modeChangedAt : now;
+    const oldIds = new Set(previous.channelIds);
+    next.channelEnabledAt = Object.fromEntries(next.channelIds.map((id) => [
+      id, oldIds.has(id) ? Number(previous.channelEnabledAt[id]) || 0 : now,
+    ]));
+    await chrome.storage.local.set({ [CHANNEL_NOTIFICATION_SETTINGS_KEY]: next });
+    return next;
+  } finally {
+    isChecking = false;
+  }
+}
+
 // --- 모든 확인 작업을 통합하고 일괄 처리 ---
 async function checkFollowedChannels() {
+  if (isChecking) return;
   if (!navigator.onLine) {
     console.warn("Network unavailable, verification skipped.");
-    isChecking = false;
     return;
   }
 
-  if (isChecking) return;
   isChecking = true;
 
   try {
@@ -3435,15 +3622,12 @@ async function checkFollowedChannels() {
       }
     }
 
-    const followingList = dedupedFollowingList;
-    if (followingList.length === 0) return;
-
-    const notificationEnabledChannels = new Set();
-    followingList.forEach((item) => {
-      if (item.channel.personalData.following.notification) {
-        notificationEnabledChannels.add(item.channel.channelId);
-      }
-    });
+    if (dedupedFollowingList.length === 0) return;
+    await mutateBookmarks((current) => mergeBookmarkMetadata(current, new Map(
+      dedupedFollowingList.map(({ channel }) => [channel.channelId, {
+        name: channel.channelName, image: channel.channelImageUrl,
+      }]),
+    )));
 
     const prevState = await chrome.storage.local.get([
       "liveStatus",
@@ -3473,6 +3657,8 @@ async function checkFollowedChannels() {
       "isPartyPaused",
       "isSubscriptionGiftPaused",
       "isLiveKeepPaused",
+      "liveBrowserEnabledAt",
+      "liveHistoryEnabledAt",
       "isLiveOffKeepPaused",
       "isCategoryKeepPaused",
       "isLiveTitleKeepPaused",
@@ -3487,11 +3673,25 @@ async function checkFollowedChannels() {
       "isPartyKeepPaused",
       "isSubscriptionGiftKeepPaused",
       SUPPRESS_INITIAL_NOTIFICATIONS_KEY,
+      FIRST_INSTALL_CUTOFF_KEY,
+      CHANNEL_NOTIFICATION_SETTINGS_KEY,
+      CHANNEL_NOTIFICATION_STATE_KEY,
     ]);
-    const isPaused = prevState.isPaused || false;
     const suppressInitialNotifications =
       prevState[SUPPRESS_INITIAL_NOTIFICATIONS_KEY] === true;
-    const effectiveIsPaused = isPaused || suppressInitialNotifications;
+    const channelPolicy = resolveChannelNotifications(
+      dedupedFollowingList,
+      prevState[CHANNEL_NOTIFICATION_SETTINGS_KEY],
+      prevState[CHANNEL_NOTIFICATION_STATE_KEY],
+      prevState[FIRST_INSTALL_CUTOFF_KEY],
+      suppressInitialNotifications,
+    );
+    const followingList = channelPolicy.following;
+    const notificationEnabledChannels = new Set(followingList
+      .filter((item) => item.channel.personalData.following.notification)
+      .map((item) => item.channel.channelId));
+    // 설치 이후의 활동은 첫 점검에서도 알린다. 과거 활동 제외는 유형별로 판단한다.
+    const isPaused = prevState.isPaused || false;
 
     const isLivePaused = prevState.isLivePaused || false;
     const isLiveOffPaused = prevState.isLiveOffPaused || false;
@@ -3540,7 +3740,7 @@ async function checkFollowedChannels() {
         followingList,
         prevState.postStatus,
         notificationEnabledChannels,
-        effectiveIsPaused,
+        isPaused,
         isCommunityPaused,
         isCommunityKeepPaused,
         prevState.notificationHistory,
@@ -3553,7 +3753,7 @@ async function checkFollowedChannels() {
         notificationEnabledChannels,
         prevState.notificationHistory,
         dismissedSet,
-        effectiveIsPaused,
+        isPaused,
         isVideoPaused,
         isVideoKeepPaused,
       );
@@ -3561,15 +3761,16 @@ async function checkFollowedChannels() {
     if (plan.lounge) {
       tasks.lounge = checkLoungePosts(
         prevState.loungeStatus,
-        effectiveIsPaused,
+        isPaused,
         isLoungePaused,
         isLoungeKeepPaused,
+        prevState[FIRST_INSTALL_CUTOFF_KEY],
       );
     }
     if (plan.banner) {
       tasks.banner = checkBanners(
         prevState.seenBanners,
-        effectiveIsPaused,
+        isPaused,
         isBannerPaused,
         isBannerKeepPaused,
       );
@@ -3584,7 +3785,7 @@ async function checkFollowedChannels() {
     const liveResult = await checkLiveStatus(
       followingList,
       prevState.liveStatus,
-      effectiveIsPaused,
+      isPaused,
       isLivePaused,
       isLiveOffPaused,
       isCategoryPaused,
@@ -3601,6 +3802,10 @@ async function checkFollowedChannels() {
       isDropsKeepPaused,
       prevState.notificationHistory,
       dismissedSet,
+      {
+        browserEnabledAt: Math.max(prevState.liveBrowserEnabledAt || 0, prevState[FIRST_INSTALL_CUTOFF_KEY] || 0),
+        historyEnabledAt: Math.max(prevState.liveHistoryEnabledAt || 0, prevState[FIRST_INSTALL_CUTOFF_KEY] || 0),
+      },
     );
 
     const partyResult = await checkPartyStatus(
@@ -3608,7 +3813,7 @@ async function checkFollowedChannels() {
       liveResult.livePartyInfo,
       prevState.partyStatus,
       prevState.partyDonationStatus,
-      effectiveIsPaused,
+      isPaused,
       isPartyPaused,
       isPartyKeepPaused,
       notificationEnabledChannels,
@@ -3619,7 +3824,7 @@ async function checkFollowedChannels() {
     const predictionResult = await checkPredictionStatus(
       followingList,
       prevState.predictionStatus,
-      effectiveIsPaused,
+      isPaused,
       isPredictionPaused,
       isPredictionKeepPaused,
       notificationEnabledChannels,
@@ -3630,9 +3835,10 @@ async function checkFollowedChannels() {
     const subscriptionGiftResult = await checkSubscriptionGiftNotifications({
       notificationHistory: prevState.notificationHistory,
       dismissedSet,
-      isPaused: effectiveIsPaused,
+      isPaused,
       isSubscriptionGiftPaused,
       isSubscriptionGiftKeepPaused,
+      firstInstallCutoffMs: prevState[FIRST_INSTALL_CUTOFF_KEY],
     });
 
     if (!suppressInitialNotifications) {
@@ -3668,7 +3874,7 @@ async function checkFollowedChannels() {
     };
 
     // 2-1. 새로 발생한 알림들을 모두 모음
-    let newNotifications = [
+    const newNotifications = [
       ...(liveResult.notifications ?? []),
       ...(partyResult.notifications ?? []),
       ...(predictionResult.notifications ?? []),
@@ -3678,10 +3884,6 @@ async function checkFollowedChannels() {
       ...(bannerResult.notifications ?? []),
       ...(subscriptionGiftResult.notifications ?? []),
     ];
-
-    if (suppressInitialNotifications) {
-      newNotifications = [];
-    }
 
     // 2-2. 최종적으로 저장될 알림 내역을 결정
     let finalHistory = Array.isArray(prevState.notificationHistory)
@@ -3774,6 +3976,7 @@ async function checkFollowedChannels() {
 
     // 3. 모든 상태와 최종 알림 내역을 한 번에 저장
     const nextStorageState = {
+      [CHANNEL_NOTIFICATION_STATE_KEY]: channelPolicy.state,
       liveStatus: liveResult.newStatus,
       partyStatus: partyResult.newStatus,
       partyDonationStatus: partyResult.newPartyDonationStatus,
@@ -3792,6 +3995,15 @@ async function checkFollowedChannels() {
     }
 
     await chrome.storage.local.set(nextStorageState);
+
+    // 상태/내역 저장에 성공한 뒤 발송한다. 후속 API나 저장 실패 시 재발송을 막는다.
+    for (const notify of liveResult.browserNotifications) {
+      try {
+        await notify();
+      } catch (error) {
+        console.warn("Failed to show live notification:", error);
+      }
+    }
 
     // 4. 새 알림이 있거나, 기존 알림에 대한 수정(패치)이 있었을 경우 배지를 업데이트
     const hasUpdates = allPatches.length > 0;
@@ -3883,6 +4095,7 @@ async function checkLiveStatus(
   isDropsKeepPaused,
   notificationHistory = [],
   dismissedSet = new Set(),
+  { browserEnabledAt = 0, historyEnabledAt = 0 } = {},
 ) {
   let _liveTotal = 0;
   let _liveErrors = 0;
@@ -3890,6 +4103,19 @@ async function checkLiveStatus(
   const newLiveStatus = { ...prevLiveStatus };
   const notifications = [];
   const livePartyInfo = new Map();
+  const browserNotifications = [];
+  const notify = (fn, pauseKeys = [], eventAt = 0, delayMs = 0) => {
+    browserNotifications.push(async () => {
+      if (delayMs) await sleep(delayMs);
+      // API 조회/저장 중 설정을 바꾼 경우에도 발송 직전의 설정을 따른다.
+      const current = await chrome.storage.local.get([
+        "isPaused", "liveBrowserEnabledAt", ...pauseKeys,
+      ]);
+      if (current.isPaused || (pauseKeys.length && pauseKeys.every((key) => current[key]))) return;
+      if (eventAt && eventAt < (current.liveBrowserEnabledAt || 0)) return;
+      await fn();
+    });
+  };
 
   const SUSPECT_THRESHOLD = 2;
 
@@ -3941,16 +4167,40 @@ async function checkLiveStatus(
       const currentpaidPromotion = liveContent?.paidPromotion;
 
       const isNotificationEnabled = channel.personalData.following.notification;
+      const prevStatus = prevLiveStatus[channelId];
+      const policyChanged = needsChannelNotificationBaseline(prevStatus, channel);
+      const wasNotificationEnabled = prevStatus?.notificationEnabled === true &&
+        !policyChanged;
+      const lastSeenOpenDate = prevStatus?.lastSeenOpenDate ?? prevOpenDate;
+      const startedAt = +parseTimestampFormat(currentOpenDate);
+      const lastSeenStartedAt = +parseTimestampFormat(lastSeenOpenDate);
+      // 알림 내역은 삭제/보존 한도로 사라질 수 있으므로 방송 상태로 중복을 판단한다.
+      // 처음 보거나 채널 알림을 다시 켠 경우는 현재 방송을 기준선으로만 저장한다.
+      // 단, 저장 시각 이후에 시작한 방송은 첫 점검 전이라도 새로운 방송이다.
+      const startedAfterActivation = policyChanged && channel.notificationActivationIsExplicit &&
+        startedAt >= channel.notificationEnabledAt;
+      const isNewSession =
+        (wasNotificationEnabled || startedAfterActivation) &&
+        !!currentOpenDate &&
+        (!lastSeenOpenDate || startedAt > lastSeenStartedAt);
+      const canRecordStart =
+        isNewSession &&
+        Number.isFinite(startedAt) &&
+        startedAt >= historyEnabledAt;
+      const canNotifyStart = canRecordStart && startedAt >= browserEnabledAt;
       const isFastRestart =
         wasLive &&
         prevOpenDate &&
         currentOpenDate &&
         prevOpenDate !== currentOpenDate;
+      let queuedRestartEnd = false;
 
       // 빠른 재시작을 감지하여 'LIVE_OFF' 알림을 추론하는 로직 추가
       // 조건: 이전에 라이브였고, openDate가 이전과 달라졌다면
       if (
         isFastRestart &&
+        wasNotificationEnabled &&
+        canRecordStart &&
         !isLiveKeepPaused &&
         !isLiveOffKeepPaused &&
         isNotificationEnabled
@@ -3976,32 +4226,27 @@ async function checkLiveStatus(
               prevOpenDate,
             ),
           );
-          if (!isPaused && !isLivePaused && !isLiveOffPaused) {
+          if (!isPaused && !isLivePaused && !isLiveOffPaused && canNotifyStart) {
             // Promise를 사용하여 '종료' 알림이 먼저 생성되도록 보장
-            await new Promise((resolve) => {
-              chrome.notifications.create(
-                `live-off-${channel.channelId}-${prevOpenDate}`, // ID 일치
-                createLiveOffNotification(channel, inferredCloseTimestamp),
-                () => resolve(),
-              );
-              playSoundFor("live");
-            });
-
-            // 1초 지연 후 '시작' 알림 생성
-            setTimeout(() => {
-              chrome.notifications.create(
-                `live-${channel.channelId}-${currentOpenDate}`,
-                createLiveNotification(channel, liveContent, isPrime),
-              );
-
-              playSoundFor("live");
-            }, 1000);
+            notify(
+              () => new Promise((resolve) => {
+                chrome.notifications.create(
+                  expectedNotificationId,
+                  createLiveOffNotification(channel, inferredCloseTimestamp),
+                  () => resolve(),
+                );
+                playSoundFor("live");
+              }),
+              ["isLiveOffPaused"],
+              startedAt,
+            );
+            queuedRestartEnd = true;
           }
         }
       }
 
       // --- 1. 방송 시작 이벤트 처리 ---
-      if (isNotificationEnabled && !isLiveKeepPaused) {
+      if (isNotificationEnabled && !isLiveKeepPaused && canRecordStart) {
         const expectedNotificationId = `live-${channelId}-${currentOpenDate}`;
         const notificationExists = notificationHistory.some(
           (n) => n.id === expectedNotificationId,
@@ -4009,13 +4254,14 @@ async function checkLiveStatus(
 
         if (!notificationExists && !dismissedSet.has(expectedNotificationId)) {
           notifications.push(createLiveObject(channel, liveContent, isPrime));
-          if (!isPaused && !isLivePaused && !isFastRestart) {
-            // "재시작"이 아닐 때만 즉시 알림
-            chrome.notifications.create(
-              `live-${channel.channelId}-${currentOpenDate}`,
-              createLiveNotification(channel, liveContent, isPrime),
-            );
-            playSoundFor("live");
+          if (!isPaused && !isLivePaused && canNotifyStart) {
+            notify(() => {
+              chrome.notifications.create(
+                expectedNotificationId,
+                createLiveNotification(channel, liveContent, isPrime),
+              );
+              playSoundFor("live");
+            }, ["isLivePaused"], startedAt, queuedRestartEnd ? 1000 : 0);
           }
         }
       }
@@ -4024,7 +4270,8 @@ async function checkLiveStatus(
       if (
         wasLive &&
         currentOpenDate === prevOpenDate &&
-        isNotificationEnabled
+        isNotificationEnabled &&
+        wasNotificationEnabled
       ) {
         const normalizedPrevCategory = norm(prevCategory);
         const normalizedCurrentCategory = norm(currentCategory);
@@ -4063,6 +4310,7 @@ async function checkLiveStatus(
                 isLiveTitlePaused,
                 liveContent,
                 isPrime,
+                notify,
               })
             : false;
 
@@ -4085,6 +4333,7 @@ async function checkLiveStatus(
               isCategoryPaused,
               liveContent,
               isPrime,
+              notify,
             });
           }
           // 라이브 제목 변경
@@ -4103,6 +4352,7 @@ async function checkLiveStatus(
               liveContent,
               currentCategoryUrl,
               isPrime,
+              notify,
             });
           }
           // 19세 연령 제한 변경 알림
@@ -4117,12 +4367,14 @@ async function checkLiveStatus(
             notifications.push(notificationObject);
 
             if (!isPaused && !isRestrictPaused) {
-              createLiveAdultChangeNotification(
-                notificationObject,
-                currentAdultMode,
-                liveContent,
-              );
-              playSoundFor("restrict");
+              notify(() => {
+                createLiveAdultChangeNotification(
+                  notificationObject,
+                  currentAdultMode,
+                  liveContent,
+                );
+                playSoundFor("restrict");
+              }, ["isRestrictPaused"]);
             }
           }
           // 같이보기 설정 알림
@@ -4136,8 +4388,10 @@ async function checkLiveStatus(
             notifications.push(notificationObject);
 
             if (!isPaused && !isWatchPartyPaused) {
-              createLiveWatchPartyNotification(notificationObject, liveContent);
-              playSoundFor("watchParty");
+              notify(() => {
+                createLiveWatchPartyNotification(notificationObject, liveContent);
+                playSoundFor("watchParty");
+              }, ["isWatchPartyPaused"]);
             }
           }
           // 드롭스 설정 변경 알림
@@ -4151,8 +4405,10 @@ async function checkLiveStatus(
             notifications.push(notificationObject);
 
             if (!isPaused && !isDropsPaused) {
-              createLiveDropsNotification(notificationObject, liveContent);
-              playSoundFor("drops");
+              notify(() => {
+                createLiveDropsNotification(notificationObject, liveContent);
+                playSoundFor("drops");
+              }, ["isDropsPaused"]);
             }
           }
         }
@@ -4177,6 +4433,9 @@ async function checkLiveStatus(
           ...cooldownState,
           live: true,
           openDate: currentOpenDate,
+          lastSeenOpenDate:
+            !lastSeenOpenDate || startedAt > lastSeenStartedAt
+              ? currentOpenDate : lastSeenOpenDate,
           currentLiveId: currentLiveId,
           category: currentCategory,
           categoryUrl: currentCategoryUrl,
@@ -4187,6 +4446,7 @@ async function checkLiveStatus(
           paidPromotion: currentpaidPromotion,
           isPrime: isPrime,
           notificationEnabled: isNotificationEnabled,
+          notificationPolicyKey: channel.notificationPolicyKey,
           _suspectStreak: 0,
         },
       };
@@ -4213,6 +4473,17 @@ async function checkLiveStatus(
     liveChannels.map((item) => item.channel.channelId),
   );
 
+  // 방송 중이 아닌 채널도 알림 설정을 추적해야 다음 방송과 OFF→ON을 구분할 수 있다.
+  for (const { channel } of followingList) {
+    if (liveChannelIds.has(channel.channelId)) continue;
+    newLiveStatus[channel.channelId] = {
+      live: false,
+      ...newLiveStatus[channel.channelId],
+      notificationEnabled: !!channel.personalData.following.notification,
+      notificationPolicyKey: channel.notificationPolicyKey,
+    };
+  }
+
   //방송 종료 감지 로직 시작
   const suspectChannelIds = Object.keys(prevLiveStatus).filter(
     (channelId) =>
@@ -4226,7 +4497,7 @@ async function checkLiveStatus(
 
     // 변경된 streak 값을 newLiveStatus에 우선 기록
     newLiveStatus[channelId] = {
-      ...prevLiveStatus[channelId],
+      ...newLiveStatus[channelId],
       _suspectStreak: nextStreak,
     };
 
@@ -4262,6 +4533,9 @@ async function checkLiveStatus(
     newLiveStatus[channelId] = {
       live: false,
       openDate: null,
+      lastSeenOpenDate:
+        prevLiveStatus[channelId]?.lastSeenOpenDate ||
+        prevLiveStatus[channelId]?.openDate || null,
       currentLiveId: null,
       category: null,
       categoryUrl: null,
@@ -4272,7 +4546,8 @@ async function checkLiveStatus(
       paidPromotion: false,
       isPrime: false,
       notificationEnabled:
-        prevLiveStatus[channelId]?.notificationEnabled || false,
+        newLiveStatus[channelId]?.notificationEnabled || false,
+      notificationPolicyKey: newLiveStatus[channelId]?.notificationPolicyKey,
       _suspectStreak: 0,
     };
 
@@ -4289,16 +4564,22 @@ async function checkLiveStatus(
       const prevOpenDate = prevLiveStatus[channelId]?.openDate;
 
       // prevOpenDate가 있을 경우에만 알림을 생성(안전장치)
-      if (prevOpenDate) {
+      const expectedNotificationId = `live-off-${channelId}-${prevOpenDate}`;
+      if (
+        prevOpenDate &&
+        !existsOrDismissed(expectedNotificationId, notificationHistory, dismissedSet)
+      ) {
         notifications.push(
           createLiveOffObject(channelInfo, closeDate, prevOpenDate),
         );
         if (!isPaused && !isLiveOffPaused) {
-          chrome.notifications.create(
-            `live-off-${channelId}-${prevOpenDate}`,
-            createLiveOffNotification(channelInfo, closeDate),
-          );
-          playSoundFor("live");
+          notify(() => {
+            chrome.notifications.create(
+              expectedNotificationId,
+              createLiveOffNotification(channelInfo, closeDate),
+            );
+            playSoundFor("live");
+          }, ["isLiveOffPaused"]);
         }
       }
     }
@@ -4310,6 +4591,7 @@ async function checkLiveStatus(
     newStatus: newLiveStatus,
     notifications,
     livePartyInfo: livePartyInfo,
+    browserNotifications,
   };
 }
 
@@ -4373,6 +4655,7 @@ async function checkPredictionStatus(
         // 개별 채널에 대한 결과 저장소
         const channelResult = {
           channelId,
+          notificationPolicyKey: channel.notificationPolicyKey,
           newStatusEntry: null, // 갱신될 상태 객체
           newNotifications: [], // 생성된 알림들
           newPatches: [], // 생성된 패치들
@@ -4391,6 +4674,20 @@ async function checkPredictionStatus(
           const summaryStatus = summary?.status
             ? summary.status.toUpperCase()
             : null;
+
+          if (needsChannelNotificationBaseline(prevPredictionStatus[channelId], channel)) {
+            const details = summaryPredictionId
+              ? await fetchPredictionDetails(channelId, summaryPredictionId) : null;
+            channelResult.newStatusEntry = {
+              predictionId: details?.predictionId || summaryPredictionId,
+              status: details?.status || summaryStatus,
+              lastNotifiedStatus: details?.status?.toUpperCase() || summaryStatus,
+              lastCheckedAt: now,
+              details,
+              notificationPolicyKey: channel.notificationPolicyKey,
+            };
+            return channelResult;
+          }
 
           let details = null;
           let detailsPredictionId = null;
@@ -4650,6 +4947,8 @@ async function checkPredictionStatus(
           }
         } catch (e) {
           console.warn(`[${channelId}] Error checking prediction status:`, e);
+          // 기준선 조회 실패를 완료로 기록하면 다음 점검에서 과거 예측을 새 이벤트로 알리게 된다.
+          channelResult.notificationPolicyKey = prevState.notificationPolicyKey;
 
           // 404 에러 처리
           if (e.message && e.message.includes("404")) {
@@ -4702,7 +5001,10 @@ async function checkPredictionStatus(
       if (!res) return;
       // 1. 상태 갱신
       if (res.newStatusEntry) {
-        newPredictionStatus[res.channelId] = res.newStatusEntry;
+        newPredictionStatus[res.channelId] = {
+          ...res.newStatusEntry,
+          notificationPolicyKey: res.notificationPolicyKey,
+        };
       }
       // 2. 알림 추가
       if (res.newNotifications.length > 0) {
@@ -4726,9 +5028,9 @@ async function checkPartyStatus(
   livePartyInfo,
   prevPartyStatus = {},
   prevPartyDonationStatus = {},
-  isPaused,
+  notificationsPaused,
   isPartyPaused,
-  isPartyKeepPaused,
+  historyPaused,
   notificationEnabledChannels,
   notificationHistory = [],
   dismissedSet = new Set(),
@@ -4746,6 +5048,9 @@ async function checkPartyStatus(
     const channelId = channel.channelId;
 
     const prevPartyData = prevPartyStatus[channelId] || {};
+    const isBaseline = needsChannelNotificationBaseline(prevPartyStatus[channelId], channel);
+    const isPaused = notificationsPaused || isBaseline;
+    const isPartyKeepPaused = historyPaused || isBaseline;
     if (!notificationEnabledChannels.has(channelId)) {
       const currentParty =
         livePartyInfo.get(channelId) ||
@@ -4760,6 +5065,7 @@ async function checkPartyStatus(
           ? (currentParty.partyName ?? prevPartyData.partyName ?? null)
           : null,
         notificationEnabled: false,
+        notificationPolicyKey: channel.notificationPolicyKey,
         updatedAt: Date.now(), // 최근성은 유지(팝업에서 '종료'로 오인 방지)
       };
       continue;
@@ -4811,6 +5117,7 @@ async function checkPartyStatus(
             donationInfoTtlMap.set(channelId, { t: now, v: donationInfoCache });
           } catch (e) {
             console.warn(`[${channelId}] donation-info 호출 실패`, e);
+            if (isBaseline) continue;
           }
         }
       }
@@ -4823,7 +5130,8 @@ async function checkPartyStatus(
       if (currentPartyNo) {
         try {
           await fetchPartyDetails(currentPartyNo);
-        } catch {
+        } catch (error) {
+          if (isBaseline && !String(error.message).includes("404")) continue;
           partyGoneBy404 = true;
         }
       }
@@ -5020,38 +5328,6 @@ async function checkPartyStatus(
 
             partyInfoForStatus = cached?.partyMembersLiveInfoData;
             partySummaryForStatus = cached?.partySummaryContent;
-
-            const backfillId = `party-${channelId}-${currentPartyNo}`;
-            const has = notificationHistory.some((n) => n.id === backfillId);
-            const dismissed = dismissedSet.has(backfillId);
-
-            // 시작 알림이 원래 있어야 하는데(같은 partyNo 유지) 내역/해제목록에 없으면 백필
-            if (
-              !has &&
-              !dismissed &&
-              !isPartyKeepPaused &&
-              partySummaryForStatus
-            ) {
-              const isNewParty =
-                currentPartyNo && currentPartyNo !== prevPartyNo;
-              const seedMembers =
-                partyInfoForStatus?.members ??
-                (isNewParty
-                  ? [partyInfoForStatus?.host].filter(Boolean) // 최소 호스트만
-                  : prevAccumulatedMembers);
-
-              const notificationObject = createPartyStartObject(
-                channel,
-                partyInfoForStatus, // 멤버 실패 시 null일 수 있음 → createPartyStartObject가 null 허용해야 함
-                partySummaryForStatus, // 최소 partyName/partyNo만 있어도 됨
-                seedMembers,
-              );
-              notifications.push(notificationObject);
-              if (!isPaused && !isPartyPaused) {
-                createPartyNotification(notificationObject);
-                playSoundFor("party");
-              }
-            }
 
             // 새로운 누적 멤버 목록을 생성
             const accumulatedMembersMap = new Map(
@@ -5426,7 +5702,7 @@ async function checkPartyStatus(
         try {
           const curPhase = deriveDonationPhase(donationInfoCache);
 
-          if (prevPhase === "ACTIVE" && curPhase !== "ACTIVE") {
+          if (prevPhase === "ACTIVE" && curPhase !== "ACTIVE" && !isPartyKeepPaused) {
             const notificationObject = createDonationEndObject(
               channel,
               {
@@ -5554,6 +5830,7 @@ async function checkPartyStatus(
         }
       }
 
+      if (isBaseline && currentPartyNo && !partyGoneBy404 && !partySummaryForStatus) continue;
       newPartyStatus[channelId] = {
         partyNo: currentPartyNo,
         partyName: currentPartyNo
@@ -5565,6 +5842,7 @@ async function checkPartyStatus(
           ? finalAccumulatedMembers
           : (prevAccumulatedMembers ?? []),
         notificationEnabled: isNotificationEnabled,
+        notificationPolicyKey: channel.notificationPolicyKey,
         updatedAt: Date.now(),
       };
     }
@@ -5656,7 +5934,7 @@ async function checkCommunityPosts(
         const postDate = parseChzzkDate(latestPost.createdDate);
         const threeDayAgo = Date.now() - 3 * 24 * 60 * 60 * 1000;
 
-        if (postDate > threeDayAgo) {
+        if (postDate > threeDayAgo && +postDate >= (channel.notificationEnabledAt || 0)) {
           notifications.push(createPostObject(latestPost, channel));
           if (!isPaused && !isCommunityPaused) {
             createPostNotification(latestPost, channel);
@@ -5709,7 +5987,11 @@ async function checkCommunityPosts(
 
   // 모든 채널 확인 후, 삭제된 글을 최종적으로 판단
   notificationHistory.forEach((item) => {
-    if (item.type === "POST" && !currentPostIds.has(item.commentId)) {
+    if (
+      item.type === "POST" &&
+      notificationEnabledChannels.has(item.channelId) &&
+      !currentPostIds.has(item.commentId)
+    ) {
       // 안전장치: 너무 오래된 알림이 삭제되는 것을 방지하기 위해,
       // 생성된 지 7일 이내인 알림만 삭제 대상으로 간주
       const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
@@ -5733,6 +6015,7 @@ async function checkLoungePosts(
   isPaused,
   isLoungePaused,
   isLoungeKeepPaused,
+  firstInstallCutoffMs = 0,
 ) {
   const newPostStatus = { ...prevPostStatus };
   const notifications = [];
@@ -5753,7 +6036,7 @@ async function checkLoungePosts(
         const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
 
         // 작성된 지 24시간 이내인 글만 알림을 보냄
-        if (postDate > oneDayAgo) {
+        if (postDate > oneDayAgo && +postDate >= firstInstallCutoffMs) {
           notifications.push(createLoungeObject(latestPost));
 
           if (!isPaused && !isLoungePaused) {
@@ -5860,6 +6143,7 @@ async function checkUploadedVideos(
                 [FIRST_INSTALL_CUTOFF_KEY]: cutoffMs,
               });
             }
+            cutoffMs = Math.max(cutoffMs, channel.notificationEnabledAt || 0);
 
             const getPublishedMs = (v) => {
               const raw = v.publishDateAt ?? v.publishDate;
@@ -5897,42 +6181,7 @@ async function checkUploadedVideos(
               }
             }
 
-            // isCatchUpNeededForNotificationToggle 로직 추가 (알림 OFF -> ON 시 지난 동영상 알림)
-            const wasNotificationEnabled =
-              lastSeenStatus.notificationEnabled || false;
-            const isNotificationEnabled =
-              notificationEnabledChannels.has(channelId);
-
-            if (
-              !wasNotificationEnabled &&
-              isNotificationEnabled &&
-              videosFromAPI.length > 0
-            ) {
-              const catchups = videosFromAPI
-                .filter(
-                  (v) =>
-                    v.videoNo > lastSeenVideoNo &&
-                    !newVideos.some((nv) => nv.videoNo === v.videoNo) &&
-                    getPublishedMs(v) >= cutoffMs,
-                )
-                .sort((a, b) => a.videoNo - b.videoNo);
-
-              for (const v of catchups) {
-                const id = `video-${channelId}-${v.videoNo}`;
-                const existsInHistory =
-                  notificationHistory.some((h) => h.id === id) ||
-                  dismissedSet.has(id);
-                const existsInPending = pendingIds.has(id);
-                if (existsInHistory || existsInPending) continue;
-
-                channelNotifications.push(createVideoObject(v));
-                pendingIds.add(id);
-                if (!isPaused && !isVideoPaused) {
-                  createVideoNotification(v);
-                  playSoundFor("video");
-                }
-              }
-            }
+            const isNotificationEnabled = notificationEnabledChannels.has(channelId);
 
             // 3. 가장 최신 비디오 번호로 상태를 '한 번만' 업데이트합니다.
             if (!isVideoKeepPaused) {
@@ -7056,12 +7305,14 @@ function createVideoObject(video) {
 }
 
 async function checkBanners(
-  prevSeenBanners = [],
+  prevSeenBanners,
   isPaused,
   isBannerPaused,
   isBannerKeepPaused,
 ) {
   const notifications = [];
+  // 작성 시각을 제공하지 않는 배너는 첫 성공 응답을 기준선으로 삼는다.
+  const isInitialized = Array.isArray(prevSeenBanners);
   try {
     const response = await fetchWithRetry(CHZZK_BANNER_API_URL, {
       maxRetryAfter: 180_000,
@@ -7071,7 +7322,7 @@ async function checkBanners(
     if (data.code === 200 && data.content?.banners) {
       const currentBanners = data.content.banners;
       const seenSet = new Set(
-        prevSeenBanners.map(
+        (prevSeenBanners || []).map(
           (b) => `${b.title}-${b.imageUrl}-${b.scheduledDate}`,
         ),
       );
@@ -7080,7 +7331,7 @@ async function checkBanners(
         const bannerKey = `${banner.title}-${banner.imageUrl}-${banner.scheduledDate}`;
 
         if (!seenSet.has(bannerKey)) {
-          if (!isBannerKeepPaused) {
+          if (isInitialized && !isBannerKeepPaused) {
             notifications.push(createBannerObject(banner));
             if (!isPaused && !isBannerPaused) {
               createBannerNotification(banner);
@@ -7229,6 +7480,7 @@ async function checkSubscriptionGiftNotifications({
   isPaused = false,
   isSubscriptionGiftPaused = false,
   isSubscriptionGiftKeepPaused = false,
+  firstInstallCutoffMs = 0,
 } = {}) {
   const notifications = [];
   const now = Date.now();
@@ -7273,12 +7525,15 @@ async function checkSubscriptionGiftNotifications({
       const historyId = String(item.historyId);
       const notificationId = `subscription-gift-received-${historyId}`;
       const alreadyKnown = knownReceivedIds.has(historyId);
+      const receivedAt = parseChzzkYmdt(item.historyDate)?.getTime() || 0;
+      const receivedAfterInstall = firstInstallCutoffMs > 0 && receivedAt >= firstInstallCutoffMs;
       const exists =
         notificationHistory.some((n) => n.id === notificationId) ||
         dismissedSet.has(notificationId);
 
       if (
-        isInitialized &&
+        (isInitialized || receivedAfterInstall) &&
+        (!firstInstallCutoffMs || receivedAfterInstall) &&
         !alreadyKnown &&
         !exists &&
         !isSubscriptionGiftKeepPaused
@@ -7315,7 +7570,7 @@ async function checkSubscriptionGiftNotifications({
         notificationHistory.some((n) => n.id === notificationId) ||
         dismissedSet.has(notificationId);
 
-      if (!alreadyNotified && !exists && !isSubscriptionGiftKeepPaused) {
+      if (isInitialized && !alreadyNotified && !exists && !isSubscriptionGiftKeepPaused) {
         const obj = createSubscriptionGiftExpiringObject(item, expireAt);
         notifications.push(obj);
         if (!isPaused && !isSubscriptionGiftPaused) {
@@ -7807,55 +8062,6 @@ async function deleteNotification(notificationId) {
   await updateUnreadCountBadge();
 }
 
-// === CHZZK BOOKMARK STORAGE ===
-const STORE_KEY = "chzzkBookmarks";
-
-async function getBookmarks() {
-  return new Promise((resolve) =>
-    chrome.storage.local.get([STORE_KEY], (res) =>
-      resolve(res[STORE_KEY] || []),
-    ),
-  );
-}
-async function setBookmarks(list) {
-  return new Promise((resolve) =>
-    chrome.storage.local.set({ [STORE_KEY]: list }, () => resolve(true)),
-  );
-}
-function upsert(list, payload) {
-  const idx = list.findIndex((x) => x.channelId === payload.channelId);
-  if (idx >= 0) {
-    list[idx] = {
-      ...list[idx],
-      ...Object.fromEntries(
-        Object.entries(payload).filter(([k, v]) => v !== undefined && v !== ""),
-      ),
-    };
-    return { list, status: "exists" };
-  } else {
-    list.push(payload);
-    return { list, status: "added" };
-  }
-}
-
-async function checkLive(channelId) {
-  try {
-    const res = await fetch(`https://chzzk.naver.com/live/${channelId}`, {
-      credentials: "omit",
-      cache: "no-store",
-    });
-    const html = await res.text();
-    if (
-      /LIVE<\/span>/i.test(html) ||
-      /thumbnail_badge_live/i.test(html) ||
-      /is_on|is-live/i.test(html)
-    ) {
-      return true;
-    }
-  } catch (e) {}
-  return false;
-}
-
 async function appendToLogPowerLedger(
   channelId,
   channelName,
@@ -8090,7 +8296,116 @@ chrome.notifications.onClicked.addListener((notificationId) => {
   handleNotificationClick(notificationId);
 });
 
+// 같은 선택 창을 동시에 요청해도 하나만 열고, 작업 중인 선택은 보존한다.
+// 워커가 재시작된 경우에도 실제 열린 창을 조회해 중복 생성을 막는다.
+let channelPickerWindowQueue = Promise.resolve();
+async function rememberChannelPickerReturn(windowId, returnTo) {
+  if (!Number.isInteger(returnTo?.windowId) || returnTo.windowId < 0) return;
+  await chrome.storage.session.set({
+    [`channelPickerReturn:${windowId}`]: returnTo,
+  });
+}
+
+function openFollowingChannelPickerWindow(purpose, returnTo) {
+  if (!["notifications", "bookmarks"].includes(purpose)) {
+    return Promise.reject(new Error("올바르지 않은 채널 선택 화면입니다."));
+  }
+  const task = channelPickerWindowQueue.then(async () => {
+    const url = chrome.runtime.getURL(`popup/channel-picker.html?purpose=${purpose}`);
+    const windows = await chrome.windows.getAll({ populate: true, windowTypes: ["popup"] });
+    const existing = windows.find((window) => window.tabs?.some((tab) => tab.url === url || tab.pendingUrl === url));
+    if (existing) {
+      try {
+        await chrome.windows.update(existing.id, {
+          focused: true,
+          ...(existing.state === "minimized" ? { state: "normal" } : {}),
+        });
+        await rememberChannelPickerReturn(existing.id, returnTo);
+        return existing.id;
+      } catch (error) {
+        // 조회 직후 사용자가 닫은 경우에만 새 창을 만든다.
+        const remaining = await chrome.windows.getAll({ windowTypes: ["popup"] });
+        if (remaining.some((window) => window.id === existing.id)) throw error;
+      }
+    }
+    const created = await chrome.windows.create({
+      url, type: "popup", width: 780, height: 650, focused: true,
+    });
+    await rememberChannelPickerReturn(created.id, returnTo);
+    return created.id;
+  });
+  channelPickerWindowQueue = task.catch(() => {});
+  return task;
+}
+
+function restorePopupAfterPickerClosed(windowId) {
+  // 생성 직후 닫힌 창도 복귀 정보가 저장된 다음 처리한다.
+  const task = channelPickerWindowQueue.then(async () => {
+    const key = `channelPickerReturn:${windowId}`;
+    const { [key]: returnTo } = await chrome.storage.session.get(key);
+    if (!returnTo) return;
+    await chrome.storage.session.remove(key);
+    if (typeof chrome.action.openPopup !== "function") return;
+
+    // 원래 브라우저 창까지 닫힌 경우 다른 창에 팝업을 띄우지 않는다.
+    let parent;
+    try {
+      parent = await chrome.windows.get(returnTo.windowId);
+    } catch {
+      return;
+    }
+    if (parent.type !== "normal") return;
+    const resumeKey = `popupResume:${parent.id}`;
+    try {
+      await chrome.windows.update(parent.id, {
+        focused: true,
+        ...(parent.state === "minimized" ? { state: "normal" } : {}),
+      });
+      await chrome.storage.session.set({
+        [resumeKey]: { ...returnTo, createdAt: Date.now() },
+      });
+      await chrome.action.openPopup({ windowId: parent.id });
+    } catch (error) {
+      await chrome.storage.session.remove(resumeKey);
+      console.warn("채널 선택 후 기본 팝업 복원 실패:", error.message);
+    }
+  });
+  channelPickerWindowQueue = task.catch(() => {});
+  return task;
+}
+
+chrome.windows.onRemoved.addListener((windowId) => {
+  restorePopupAfterPickerClosed(windowId).catch((error) => {
+    console.warn("채널 선택 창 종료 처리 실패:", error.message);
+  });
+});
+
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request.type === "OPEN_FOLLOWING_CHANNEL_PICKER") {
+    const returnTo = sender.url === chrome.runtime.getURL("popup/popup.html") ? request.returnTo : undefined;
+    openFollowingChannelPickerWindow(request.purpose, returnTo)
+      .then((windowId) => sendResponse({ ok: true, windowId }))
+      .catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+
+  if (request.type === "GET_FOLLOWING_NOTIFICATION_CHANNELS") {
+    getFollowingChannelsForSettings()
+      .then((channels) => sendResponse({ ok: true, channels }))
+      .catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+
+  if (request.type === "SET_CHANNEL_NOTIFICATION_SETTINGS") {
+    saveChannelNotificationSettings(request.settings)
+      .then((settings) => {
+        sendResponse({ ok: true, settings });
+        checkFollowedChannels();
+      })
+      .catch((error) => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+
   if (request.type === "UPDATE_BADGE") {
     updateUnreadCountBadge();
   }
@@ -8514,61 +8829,27 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     return true;
   }
 
-  if (request.type === "bookmark:liveStatus") {
+  if (["bookmark:list", "bookmark:liveStatus", "bookmark:saveSelection", "bookmark:clear", "bookmark:remove"].includes(request.type)) {
     (async () => {
-      const data = await refreshBookmarkLiveStatus(!!request.force);
-      sendResponse({ ok: true, live: data });
-    })();
-    return true;
-  }
-
-  if (request.type === "bookmark:add") {
-    (async () => {
-      const list = await getBookmarks();
-      const { list: next, status } = upsert(list, request.payload);
-      await setBookmarks(next);
-      // 북마크 변경 즉시 캐시도 갱신
-      await refreshBookmarkLiveStatus(true);
-      sendResponse({ ok: true, status });
-    })();
-    return true;
-  }
-
-  if (request.type === "bookmark:list") {
-    (async () => {
-      // 기존처럼 북마크 자체에 isLive 덮어쓰지 않고 원본만 반환
-      const list = await getBookmarks();
-      sendResponse({ ok: true, bookmarks: list });
-    })();
-    return true;
-  }
-
-  if (request.type === "bookmark:has") {
-    (async () => {
-      const list = await getBookmarks();
-      const exists = list.some((b) => b.channelId === request.channelId);
-      sendResponse({ ok: true, exists });
-    })();
-    return true;
-  }
-
-  if (request.type === "bookmark:clear") {
-    (async () => {
-      await setBookmarks([]);
-      await refreshBookmarkLiveStatus(true);
-      sendResponse({ ok: true });
-    })();
-    return true;
-  }
-
-  if (request.type === "bookmark:remove") {
-    (async () => {
-      const list = await getBookmarks();
-      const next = list.filter((b) => b.channelId !== request.channelId);
-      await setBookmarks(next);
-      // 북마크 변경 즉시 캐시도 갱신
-      await refreshBookmarkLiveStatus(true);
-      sendResponse({ ok: true });
+      try {
+        if (request.type === "bookmark:list") {
+          if (request.refresh) await refreshBookmarkMetadata(true);
+          sendResponse({ ok: true, bookmarks: await getBookmarks() });
+        } else if (request.type === "bookmark:liveStatus") {
+          sendResponse({ ok: true, live: await refreshBookmarkLiveStatus(!!request.force) });
+        } else {
+          const bookmarks = request.type === "bookmark:saveSelection"
+            ? await saveBookmarkSelection(request.channelIds)
+            : await mutateBookmarks((current) => request.type === "bookmark:clear"
+              ? [] : current.filter((bookmark) => bookmark.channelId !== request.channelId));
+          sendResponse({ ok: true, bookmarks });
+          refreshBookmarkLiveStatus(true).catch((error) =>
+            console.warn("[bookmark] Live status refresh failed:", error),
+          );
+        }
+      } catch (error) {
+        sendResponse({ ok: false, error: error.message });
+      }
     })();
     return true;
   }

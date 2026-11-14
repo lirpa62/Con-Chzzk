@@ -17,6 +17,8 @@ function harness(initial = {}) {
   const session = { cachedLoginStatus: { isLoggedIn: true } };
   const emitted = [];
   const errors = [];
+  const callbacks = {};
+  const alarmWrites = [];
   const controls = { failCommit: false, failParty: false, beforeCommit: null, now: NOW };
   class TestDate extends Date {
     constructor(...args) { super(...(args.length ? args : [controls.now])); }
@@ -62,8 +64,11 @@ function harness(initial = {}) {
         },
         onClicked: event,
       },
-      runtime: { onInstalled: event, onStartup: event, onMessage: event },
-      cookies: { onChanged: event }, alarms: { onAlarm: event },
+      runtime: { onInstalled: { addListener(fn) { callbacks.install = fn; } }, onStartup: event, onMessage: event },
+      cookies: { onChanged: event }, alarms: {
+        onAlarm: event,
+        create(name) { alarmWrites.push({ name, cutoff: store.firstInstallCutoffMs }); },
+      },
       windows: { onRemoved: event },
       action: { setIcon() {}, setBadgeText() {}, setBadgeBackgroundColor() {} },
     },
@@ -75,7 +80,8 @@ function harness(initial = {}) {
   });
   vm.runInContext(source, ctx);
   vm.runInContext(`
-    realCheckers = {checkCommunityPosts, checkUploadedVideos, checkPartyStatus, checkPredictionStatus};
+    realCheckers = {checkCommunityPosts, checkUploadedVideos, checkPartyStatus, checkPredictionStatus,
+      checkLoungePosts, checkBanners, checkSubscriptionGiftNotifications, getSoundGlobal, playSoundFor};
     fetchWithRetry = async (url) => {
       if (url.includes('/live-status')) {
         return {ok:true, json:async () => ({content:{status:'CLOSE',closeDate:new Date().toISOString()}})};
@@ -95,7 +101,8 @@ function harness(initial = {}) {
     pollLogPowerOnActiveLiveTabs = async () => {};
   `, ctx);
   return {
-    store, following, detail, emitted, errors, controls,
+    store, following, detail, emitted, errors, controls, alarmWrites,
+    install: (reason = "install") => callbacks.install({ reason }),
     run: (code) => vm.runInContext(code, ctx),
     check: () => vm.runInContext("checkFollowedChannels()", ctx),
     async start() {
@@ -730,4 +737,189 @@ test("regular following checks synchronize bookmark names without a popup refres
   await h.check();
   assert.equal(h.store.chzzkBookmarks[0].name, "테스트");
   assert.equal(h.store.chzzkBookmarks[0].image, "new.png");
+});
+
+// 최초 설치의 전체 점검과 개별 API의 실패/재시도를 실제 처리 함수로 검증한다.
+test("a community lookup that first fails never replays pre-install posts on retry", async () => {
+  const h = harness({ firstInstallCutoffMs: NOW, suppressInitialNotifications: true });
+  h.run(`checkCommunityPosts=realCheckers.checkCommunityPosts;
+    _nextTick=async()=>0;
+    testLatestPost=null;getLatestCommunityPost=async()=>testLatestPost;`);
+  await h.check();
+  assert.equal(h.store.suppressInitialNotifications, false);
+  h.run(`testLatestPost={commentId:1,content:'설치 전 글',attaches:[],createdDate:'${dateForChzzk(NOW - 3600000)}'}`);
+  await h.check();
+  assert.equal(h.emitted.length, 0);
+  assert.equal(h.store.notificationHistory.length, 0);
+  assert.equal(h.store.postStatus['test-channel'].id, 1);
+});
+
+test("the first check delivers broadcasts, posts and videos created after install", async () => {
+  const h = harness({ firstInstallCutoffMs: NOW, suppressInitialNotifications: true });
+  h.detail.openDate = NEW_START;
+  h.controls.now = NOW + 2000;
+  h.run(`checkCommunityPosts=realCheckers.checkCommunityPosts;
+    getLatestCommunityPost=async()=>({commentId:2,content:'설치 후 글',attaches:[],createdDate:'${dateForChzzk(NOW + 1000)}'});
+    checkUploadedVideos=realCheckers.checkUploadedVideos;
+    testOriginalFetch=fetchWithRetry;
+    fetchWithRetry=async url=>url.includes('/videos?')
+      ? {json:async()=>({code:200,content:{data:[{videoNo:1,videoTitle:'설치 후 영상',channel:testFollowing[0].channel,publishDateAt:${NOW + 1000},publishDate:'${NEW_START}'}]}})}
+      : testOriginalFetch(url);`);
+  await h.check();
+  assert(h.emitted.some((item) => item.id === idFor(NEW_START)));
+  assert(h.store.notificationHistory.some((item) => item.type === 'POST' && item.commentId === 2));
+  assert(h.store.notificationHistory.some((item) => item.type === 'LIVE'));
+  assert(h.store.notificationHistory.some((item) => item.type === 'VIDEO'));
+  await h.check();
+  assert.equal(h.emitted.filter((item) => item.id === idFor(NEW_START)).length, 1);
+});
+
+test("default CHZZK mode baselines the first successfully fetched prediction after an error", async () => {
+  const h = harness({ firstInstallCutoffMs: NOW, suppressInitialNotifications: true });
+  h.run(`checkPredictionStatus=realCheckers.checkPredictionStatus;
+    fetchPredictionSummary=async()=>{throw new Error('temporary failure')};`);
+  await h.check();
+  h.run(`fetchPredictionSummary=async()=>({predictionId:1,status:'ACTIVE'});
+    fetchPredictionDetails=async()=>({predictionId:1,status:'ACTIVE',predictionTitle:'설치 전 예측',optionList:[]});`);
+  await h.check();
+  assert.equal(h.emitted.length, 0);
+  assert.equal(h.store.notificationHistory.length, 0);
+  assert.equal(h.store.predictionStatus['test-channel'].predictionId, 1);
+});
+
+test("default CHZZK mode baselines a party first found after the initial check", async () => {
+  const h = harness();
+  h.run(`testFollowing[0].channel.party={partyNo:7};
+    testPolicy=resolveChannelNotifications(testFollowing);
+    fetchWithRetry=async()=>({json:async()=>({content:null})});
+    fetchPartyDetails=async n=>({partyNo:n,partyName:'설치 전 파티',memberCount:1});
+    fetchAllPartyMembers=async()=>({host:{channelId:'host'},members:[],count:1});`);
+  const first = await h.run("realCheckers.checkPartyStatus(testPolicy.following,new Map(),{},{},false,false,false,new Set(['test-channel']))");
+  assert.equal(first.notifications.length, 0);
+  h.run(`testPartyState=${JSON.stringify(first.newStatus)};testPolicy.following[0].channel.party.partyNo=8;`);
+  const next = await h.run("realCheckers.checkPartyStatus(testPolicy.following,new Map(),testPartyState,{},false,false,false,new Set(['test-channel']))");
+  assert.equal(next.notifications.length, 1);
+});
+
+test("a delayed first lounge lookup excludes posts before installation", async () => {
+  const h = harness();
+  h.run(`getLatestLoungePost=async board=>board===1?{boardId:1,feedId:1,timestamp:'${dateForChzzk(NOW - 1000)}',title:'설치 전 소식'}:null;`);
+  const old = await h.run(`realCheckers.checkLoungePosts({},false,false,false,${NOW})`);
+  assert.equal(old.notifications.length, 0);
+  h.run(`testLoungeState=${JSON.stringify(old.newStatus)};
+    getLatestLoungePost=async board=>board===1?{boardId:1,feedId:2,timestamp:'${dateForChzzk(NOW + 1000)}',title:'설치 후 소식'}:null;`);
+  const fresh = await h.run(`realCheckers.checkLoungePosts(testLoungeState,false,false,false,${NOW})`);
+  assert.equal(fresh.notifications.length, 1);
+});
+
+test("the first successful banner snapshot is silent even after a failed lookup", async () => {
+  const h = harness();
+  h.run("fetchWithRetry=async()=>{throw new Error('temporary failure')}");
+  const failed = await h.run("realCheckers.checkBanners(undefined,false,false,false)");
+  h.run(`testSeenBanners=${JSON.stringify(failed.newStatus)};
+    testBanners=[{title:'기존 배너',imageUrl:'old.png',scheduledDate:'2026-11-16'}];
+    fetchWithRetry=async()=>({json:async()=>({code:200,content:{banners:testBanners}})});`);
+  const first = await h.run("realCheckers.checkBanners(testSeenBanners,false,false,false)");
+  assert.equal(first.notifications.length, 0);
+  h.run(`testSeenBanners=${JSON.stringify(first.newStatus)};
+    testBanners.push({title:'새 배너',imageUrl:'new.png',scheduledDate:'2026-11-17'});`);
+  const next = await h.run("realCheckers.checkBanners(testSeenBanners,false,false,false)");
+  assert.equal(next.notifications.length, 1);
+});
+
+test("sound defaults to OFF without overriding an explicit saved preference", async () => {
+  const h = harness();
+  assert.equal((await h.run('realCheckers.getSoundGlobal()')).enabled, false);
+  h.store.soundGlobal = { enabled: true, volume: 0.7 };
+  const enabled = await h.run('realCheckers.getSoundGlobal()');
+  assert.equal(enabled.enabled, true);
+  assert.equal(enabled.volume, 0.7);
+  h.run("testSoundPlays=0;ensureOffscreenDocument=async()=>{testSoundPlays++;return false}");
+  delete h.store.soundGlobal;
+  await h.run("realCheckers.playSoundFor('live')");
+  assert.equal(h.run('testSoundPlays'), 0);
+});
+
+test("installation writes its cutoff before creating polling alarms", async () => {
+  const h = harness();
+  h.run(`fetchBalancesNow=async()=>({arr:[]});ensureCatchupSchedule=async()=>{};
+    ensureTodayOpeningSnapshotBG=async()=>{};ensureDailyOpeningAlarm=()=>{};
+    cleanupOpeningSnapshots=async()=>{};checkInitialLoginStatus=async()=>{};`);
+  await h.install();
+  assert.equal(h.store.firstInstallCutoffMs, NOW);
+  assert(h.alarmWrites.every((alarm) => alarm.cutoff === NOW));
+});
+
+test("install cutoff does not replay a current broadcast on channels followed later", async () => {
+  const h = harness({ firstInstallCutoffMs: NOW - 86400000, suppressInitialNotifications: true });
+  h.following[0].streamer.openLive = false;
+  await h.check();
+  const newFollowing = structuredClone(h.following[0]);
+  newFollowing.channel.channelId = 'newly-followed';
+  newFollowing.streamer.openLive = true;
+  h.following.push(newFollowing);
+  await h.check();
+  assert.equal(h.emitted.length, 0);
+  assert.equal(h.store.liveStatus['newly-followed'].lastSeenOpenDate, OLD_START);
+});
+
+test("an initial live lookup can retry after first sync and deliver a post-install broadcast once", async () => {
+  const h = harness({ firstInstallCutoffMs: NOW, suppressInitialNotifications: true });
+  h.run("fetchLiveDetail=async()=>null");
+  await h.check();
+  assert.equal(h.store.suppressInitialNotifications, false);
+  h.detail.openDate = NEW_START;
+  h.run("fetchLiveDetail=async()=>({...testDetail})");
+  await h.check();
+  await h.check();
+  assert.deepEqual(h.emitted.map((item) => item.id), [idFor(NEW_START)]);
+});
+
+test("sound settings UI uses the same default OFF and retains a saved ON choice", async () => {
+  const soundSource = popupSource.slice(popupSource.indexOf('const DEFAULT_SOUND_GLOBAL ='), popupSource.indexOf('async function saveSoundGlobal('));
+  let saved;
+  const ctx = vm.createContext({ chrome: { storage: { local: { get: async () => ({ soundGlobal: saved }) } } } });
+  vm.runInContext(soundSource, ctx);
+  assert.equal((await ctx.loadSoundGlobal()).enabled, false);
+  saved = { enabled: true, volume: 0.8 };
+  assert.equal((await ctx.loadSoundGlobal()).enabled, true);
+  assert.equal((await ctx.loadSoundGlobal()).volume, 0.8);
+});
+
+test("updating the extension retains its install cutoff and explicit sound choice", async () => {
+  const h = harness({ firstInstallCutoffMs: NOW - 86400000, soundGlobal: { enabled: true, volume: 0.4 } });
+  h.run(`fetchBalancesNow=async()=>({arr:[]});ensureCatchupSchedule=async()=>{};
+    ensureTodayOpeningSnapshotBG=async()=>{};ensureDailyOpeningAlarm=()=>{};
+    cleanupOpeningSnapshots=async()=>{};checkInitialLoginStatus=async()=>{};
+    showUpdateBannerInOpenTabs=async()=>{};`);
+  await h.install('update');
+  assert.equal(h.store.firstInstallCutoffMs, NOW - 86400000);
+  assert.equal(h.store.soundGlobal.enabled, true);
+});
+
+test("the first gift lookup skips pre-install receipts and sends post-install receipts", async () => {
+  const h = harness();
+  const historyDate = (offset) => new Date(NOW + offset).toISOString().slice(0, 19).replace('T', ' ');
+  // parseChzzkYmdt interprets CHZZK strings as KST, so supply explicit local KST values.
+  const kstHistoryDate = (offset) => historyDate(offset + 9 * 3600000);
+  h.run(`testGifts=[
+    {historyId:1,historyStatus:'COMPLETED',channelId:'test-channel',channelName:'테스트',historyDate:'${kstHistoryDate(-1000)}'},
+    {historyId:2,historyStatus:'COMPLETED',channelId:'test-channel',channelName:'테스트',historyDate:'${kstHistoryDate(1000)}'}
+  ];fetchWithRetry=async url=>({json:async()=>({code:200,content:url.includes('receive-history')?{data:testGifts}:[]})});`);
+  const result = await h.run(`realCheckers.checkSubscriptionGiftNotifications({firstInstallCutoffMs:${NOW}})`);
+  assert.deepEqual(Array.from(result.notifications, (item) => item.historyId), ['2']);
+});
+
+test("an existing gift expiration reminder is baselined on first lookup and future reminders still work", async () => {
+  const h = harness();
+  h.run(`testSubscriptions=[{isGift:true,channelId:'test-channel',channelName:'테스트',nextPublishYmdt:'2026-11-18 12:00:00',tierNo:1}];
+    fetchWithRetry=async url=>({json:async()=>({code:200,content:url.includes('receive-history')?{data:[]}:testSubscriptions})});`);
+  const first = await h.run('realCheckers.checkSubscriptionGiftNotifications()');
+  assert.equal(first.notifications.length, 0);
+  assert.equal(first.newStatus.expirationNotifiedIds.length, 1);
+  h.controls.now += 86400000;
+  h.run("testSubscriptions[0].nextPublishYmdt='2026-11-19 12:00:00'");
+  const next = await h.run('realCheckers.checkSubscriptionGiftNotifications()');
+  assert.equal(next.notifications.length, 1);
+  assert.equal(next.notifications[0].type, 'SUBSCRIPTION_GIFT_EXPIRING');
 });

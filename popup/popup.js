@@ -5788,7 +5788,7 @@ async function loadSoundSettings() {
 }
 
 // 전역(마스터) 기본값/로드/세이브
-const DEFAULT_SOUND_GLOBAL = { enabled: true, volume: 1.0 };
+const DEFAULT_SOUND_GLOBAL = { enabled: false, volume: 1.0 };
 
 async function loadSoundGlobal() {
   const { soundGlobal = DEFAULT_SOUND_GLOBAL } = await chrome.storage.local.get(

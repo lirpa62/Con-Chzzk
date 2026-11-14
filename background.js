@@ -1073,6 +1073,14 @@ async function cleanupOpeningSnapshots({
 
 // --- 확장 프로그램 설치 시 알람 생성 ---
 chrome.runtime.onInstalled.addListener(async (details) => {
+  // 첫 점검 알람이나 네트워크 요청보다 먼저 설치 시각을 확정한다.
+  if (details.reason === "install") {
+    await chrome.storage.local.set({
+      [SUPPRESS_INITIAL_NOTIFICATIONS_KEY]: true,
+      [FIRST_INSTALL_CUTOFF_KEY]: Date.now(),
+    });
+  }
+
   chrome.alarms.create(CHECK_ALARM_NAME, {
     periodInMinutes: 1,
     when: Date.now() + 1000,
@@ -1087,13 +1095,6 @@ chrome.runtime.onInstalled.addListener(async (details) => {
     await showUpdateBannerInOpenTabs();
     updateUnreadCountBadge().catch((error) => {
       console.warn("Failed to update unread badge after update:", error);
-    });
-  }
-
-  if (details.reason === "install") {
-    await chrome.storage.local.set({
-      [SUPPRESS_INITIAL_NOTIFICATIONS_KEY]: true,
-      [FIRST_INSTALL_CUTOFF_KEY]: Date.now(),
     });
   }
 
@@ -1380,7 +1381,7 @@ function clamp(v, min = 0, max = 1) {
 }
 
 // 전역(마스터) 기본값/로드
-const DEFAULT_SOUND_GLOBAL = { enabled: true, volume: 1.0 };
+const DEFAULT_SOUND_GLOBAL = { enabled: false, volume: 1.0 };
 async function getSoundGlobal() {
   const { soundGlobal = DEFAULT_SOUND_GLOBAL } =
     await chrome.storage.local.get("soundGlobal");
@@ -3265,7 +3266,9 @@ function normalizeChannelNotificationSettings(value = {}) {
   };
 }
 
-function resolveChannelNotifications(followingList, rawSettings, previous = {}) {
+function resolveChannelNotifications(
+  followingList, rawSettings, previous = {}, firstInstallCutoffMs = 0, isInitialSync = false,
+) {
   const settings = normalizeChannelNotificationSettings(rawSettings);
   const selected = new Set(settings.channelIds);
   const state = {};
@@ -3277,18 +3280,21 @@ function resolveChannelNotifications(followingList, rawSettings, previous = {}) 
     const selectedAt = settings.mode === "custom" ? Number(settings.channelEnabledAt[id]) || 0 : 0;
     const baseKey = `${settings.mode}:${settings.modeChangedAt}:${selectedAt}`;
     const prev = previous[id];
+    // 최초 목록의 조회 재시도에는 설치 시각을 쓰되, 나중에 팔로우한 채널은 현재 방송을 기준선으로 둔다.
+    const installedFollowing = prev?.installedFollowing ?? isInitialSync;
     // 치지직 OFF→ON도 감지한다. 기존 사용자에게 기본 모드를 도입할 때는 기준선을 유지한다.
     const activatedAt = enabled && prev && prev.baseKey === baseKey && !prev.enabled
       ? Date.now() : (prev?.baseKey === baseKey ? prev.activatedAt || 0 : 0);
     const policyKey = `${baseKey}:${activatedAt}`;
-    state[id] = { enabled, baseKey, activatedAt };
+    state[id] = { enabled, baseKey, activatedAt, installedFollowing };
     return {
       ...item,
       channel: {
         ...channel,
         notificationPolicyKey: policyKey,
-        notificationEnabledAt: Math.max(settings.modeChangedAt, selectedAt, activatedAt),
-        notificationActivationIsExplicit: activatedAt === 0 && (settings.modeChangedAt > 0 || selectedAt > 0),
+        notificationEnabledAt: Math.max(firstInstallCutoffMs, settings.modeChangedAt, selectedAt, activatedAt),
+        notificationActivationIsExplicit: activatedAt === 0 &&
+          ((installedFollowing && firstInstallCutoffMs > 0) || settings.modeChangedAt > 0 || selectedAt > 0),
         personalData: {
           ...channel.personalData,
           following: { ...channel.personalData?.following, notification: enabled },
@@ -3300,7 +3306,7 @@ function resolveChannelNotifications(followingList, rawSettings, previous = {}) 
 }
 
 function needsChannelNotificationBaseline(previous, channel) {
-  return (previous?.notificationPolicyKey || DEFAULT_CHANNEL_POLICY_KEY) !==
+  return !previous || (previous.notificationPolicyKey || DEFAULT_CHANNEL_POLICY_KEY) !==
     (channel.notificationPolicyKey || DEFAULT_CHANNEL_POLICY_KEY);
 }
 
@@ -3490,22 +3496,25 @@ async function checkFollowedChannels() {
       "isPartyKeepPaused",
       "isSubscriptionGiftKeepPaused",
       SUPPRESS_INITIAL_NOTIFICATIONS_KEY,
+      FIRST_INSTALL_CUTOFF_KEY,
       CHANNEL_NOTIFICATION_SETTINGS_KEY,
       CHANNEL_NOTIFICATION_STATE_KEY,
     ]);
+    const suppressInitialNotifications =
+      prevState[SUPPRESS_INITIAL_NOTIFICATIONS_KEY] === true;
     const channelPolicy = resolveChannelNotifications(
       dedupedFollowingList,
       prevState[CHANNEL_NOTIFICATION_SETTINGS_KEY],
       prevState[CHANNEL_NOTIFICATION_STATE_KEY],
+      prevState[FIRST_INSTALL_CUTOFF_KEY],
+      suppressInitialNotifications,
     );
     const followingList = channelPolicy.following;
     const notificationEnabledChannels = new Set(followingList
       .filter((item) => item.channel.personalData.following.notification)
       .map((item) => item.channel.channelId));
+    // 설치 이후의 활동은 첫 점검에서도 알린다. 과거 활동 제외는 유형별로 판단한다.
     const isPaused = prevState.isPaused || false;
-    const suppressInitialNotifications =
-      prevState[SUPPRESS_INITIAL_NOTIFICATIONS_KEY] === true;
-    const effectiveIsPaused = isPaused || suppressInitialNotifications;
 
     const isLivePaused = prevState.isLivePaused || false;
     const isLiveOffPaused = prevState.isLiveOffPaused || false;
@@ -3554,7 +3563,7 @@ async function checkFollowedChannels() {
         followingList,
         prevState.postStatus,
         notificationEnabledChannels,
-        effectiveIsPaused,
+        isPaused,
         isCommunityPaused,
         isCommunityKeepPaused,
         prevState.notificationHistory,
@@ -3567,7 +3576,7 @@ async function checkFollowedChannels() {
         notificationEnabledChannels,
         prevState.notificationHistory,
         dismissedSet,
-        effectiveIsPaused,
+        isPaused,
         isVideoPaused,
         isVideoKeepPaused,
       );
@@ -3575,15 +3584,16 @@ async function checkFollowedChannels() {
     if (plan.lounge) {
       tasks.lounge = checkLoungePosts(
         prevState.loungeStatus,
-        effectiveIsPaused,
+        isPaused,
         isLoungePaused,
         isLoungeKeepPaused,
+        prevState[FIRST_INSTALL_CUTOFF_KEY],
       );
     }
     if (plan.banner) {
       tasks.banner = checkBanners(
         prevState.seenBanners,
-        effectiveIsPaused,
+        isPaused,
         isBannerPaused,
         isBannerKeepPaused,
       );
@@ -3598,7 +3608,7 @@ async function checkFollowedChannels() {
     const liveResult = await checkLiveStatus(
       followingList,
       prevState.liveStatus,
-      effectiveIsPaused,
+      isPaused,
       isLivePaused,
       isLiveOffPaused,
       isCategoryPaused,
@@ -3616,8 +3626,8 @@ async function checkFollowedChannels() {
       prevState.notificationHistory,
       dismissedSet,
       {
-        browserEnabledAt: prevState.liveBrowserEnabledAt || 0,
-        historyEnabledAt: prevState.liveHistoryEnabledAt || 0,
+        browserEnabledAt: Math.max(prevState.liveBrowserEnabledAt || 0, prevState[FIRST_INSTALL_CUTOFF_KEY] || 0),
+        historyEnabledAt: Math.max(prevState.liveHistoryEnabledAt || 0, prevState[FIRST_INSTALL_CUTOFF_KEY] || 0),
       },
     );
 
@@ -3626,7 +3636,7 @@ async function checkFollowedChannels() {
       liveResult.livePartyInfo,
       prevState.partyStatus,
       prevState.partyDonationStatus,
-      effectiveIsPaused,
+      isPaused,
       isPartyPaused,
       isPartyKeepPaused,
       notificationEnabledChannels,
@@ -3637,7 +3647,7 @@ async function checkFollowedChannels() {
     const predictionResult = await checkPredictionStatus(
       followingList,
       prevState.predictionStatus,
-      effectiveIsPaused,
+      isPaused,
       isPredictionPaused,
       isPredictionKeepPaused,
       notificationEnabledChannels,
@@ -3648,9 +3658,10 @@ async function checkFollowedChannels() {
     const subscriptionGiftResult = await checkSubscriptionGiftNotifications({
       notificationHistory: prevState.notificationHistory,
       dismissedSet,
-      isPaused: effectiveIsPaused,
+      isPaused,
       isSubscriptionGiftPaused,
       isSubscriptionGiftKeepPaused,
+      firstInstallCutoffMs: prevState[FIRST_INSTALL_CUTOFF_KEY],
     });
 
     if (!suppressInitialNotifications) {
@@ -3686,7 +3697,7 @@ async function checkFollowedChannels() {
     };
 
     // 2-1. 새로 발생한 알림들을 모두 모음
-    let newNotifications = [
+    const newNotifications = [
       ...(liveResult.notifications ?? []),
       ...(partyResult.notifications ?? []),
       ...(predictionResult.notifications ?? []),
@@ -3696,10 +3707,6 @@ async function checkFollowedChannels() {
       ...(bannerResult.notifications ?? []),
       ...(subscriptionGiftResult.notifications ?? []),
     ];
-
-    if (suppressInitialNotifications) {
-      newNotifications = [];
-    }
 
     // 2-2. 최종적으로 저장될 알림 내역을 결정
     let finalHistory = Array.isArray(prevState.notificationHistory)
@@ -4491,7 +4498,7 @@ async function checkPredictionStatus(
             ? summary.status.toUpperCase()
             : null;
 
-          if (needsChannelNotificationBaseline(prevState, channel)) {
+          if (needsChannelNotificationBaseline(prevPredictionStatus[channelId], channel)) {
             const details = summaryPredictionId
               ? await fetchPredictionDetails(channelId, summaryPredictionId) : null;
             channelResult.newStatusEntry = {
@@ -4864,7 +4871,7 @@ async function checkPartyStatus(
     const channelId = channel.channelId;
 
     const prevPartyData = prevPartyStatus[channelId] || {};
-    const isBaseline = needsChannelNotificationBaseline(prevPartyData, channel);
+    const isBaseline = needsChannelNotificationBaseline(prevPartyStatus[channelId], channel);
     const isPaused = notificationsPaused || isBaseline;
     const isPartyKeepPaused = historyPaused || isBaseline;
     if (!notificationEnabledChannels.has(channelId)) {
@@ -5831,6 +5838,7 @@ async function checkLoungePosts(
   isPaused,
   isLoungePaused,
   isLoungeKeepPaused,
+  firstInstallCutoffMs = 0,
 ) {
   const newPostStatus = { ...prevPostStatus };
   const notifications = [];
@@ -5851,7 +5859,7 @@ async function checkLoungePosts(
         const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
 
         // 작성된 지 24시간 이내인 글만 알림을 보냄
-        if (postDate > oneDayAgo) {
+        if (postDate > oneDayAgo && +postDate >= firstInstallCutoffMs) {
           notifications.push(createLoungeObject(latestPost));
 
           if (!isPaused && !isLoungePaused) {
@@ -7120,12 +7128,14 @@ function createVideoObject(video) {
 }
 
 async function checkBanners(
-  prevSeenBanners = [],
+  prevSeenBanners,
   isPaused,
   isBannerPaused,
   isBannerKeepPaused,
 ) {
   const notifications = [];
+  // 작성 시각을 제공하지 않는 배너는 첫 성공 응답을 기준선으로 삼는다.
+  const isInitialized = Array.isArray(prevSeenBanners);
   try {
     const response = await fetchWithRetry(CHZZK_BANNER_API_URL, {
       maxRetryAfter: 180_000,
@@ -7135,7 +7145,7 @@ async function checkBanners(
     if (data.code === 200 && data.content?.banners) {
       const currentBanners = data.content.banners;
       const seenSet = new Set(
-        prevSeenBanners.map(
+        (prevSeenBanners || []).map(
           (b) => `${b.title}-${b.imageUrl}-${b.scheduledDate}`,
         ),
       );
@@ -7144,7 +7154,7 @@ async function checkBanners(
         const bannerKey = `${banner.title}-${banner.imageUrl}-${banner.scheduledDate}`;
 
         if (!seenSet.has(bannerKey)) {
-          if (!isBannerKeepPaused) {
+          if (isInitialized && !isBannerKeepPaused) {
             notifications.push(createBannerObject(banner));
             if (!isPaused && !isBannerPaused) {
               createBannerNotification(banner);
@@ -7293,6 +7303,7 @@ async function checkSubscriptionGiftNotifications({
   isPaused = false,
   isSubscriptionGiftPaused = false,
   isSubscriptionGiftKeepPaused = false,
+  firstInstallCutoffMs = 0,
 } = {}) {
   const notifications = [];
   const now = Date.now();
@@ -7337,12 +7348,15 @@ async function checkSubscriptionGiftNotifications({
       const historyId = String(item.historyId);
       const notificationId = `subscription-gift-received-${historyId}`;
       const alreadyKnown = knownReceivedIds.has(historyId);
+      const receivedAt = parseChzzkYmdt(item.historyDate)?.getTime() || 0;
+      const receivedAfterInstall = firstInstallCutoffMs > 0 && receivedAt >= firstInstallCutoffMs;
       const exists =
         notificationHistory.some((n) => n.id === notificationId) ||
         dismissedSet.has(notificationId);
 
       if (
-        isInitialized &&
+        (isInitialized || receivedAfterInstall) &&
+        (!firstInstallCutoffMs || receivedAfterInstall) &&
         !alreadyKnown &&
         !exists &&
         !isSubscriptionGiftKeepPaused
@@ -7379,7 +7393,7 @@ async function checkSubscriptionGiftNotifications({
         notificationHistory.some((n) => n.id === notificationId) ||
         dismissedSet.has(notificationId);
 
-      if (!alreadyNotified && !exists && !isSubscriptionGiftKeepPaused) {
+      if (isInitialized && !alreadyNotified && !exists && !isSubscriptionGiftKeepPaused) {
         const obj = createSubscriptionGiftExpiringObject(item, expireAt);
         notifications.push(obj);
         if (!isPaused && !isSubscriptionGiftPaused) {

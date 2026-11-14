@@ -3017,6 +3017,7 @@ function maybeEmitCategoryChange({
   isCategoryPaused,
   liveContent,
   isPrime,
+  notify = (fn) => fn(),
 }) {
   const prev = norm(prevCategory);
   const cur = norm(curCategory);
@@ -3049,8 +3050,10 @@ function maybeEmitCategoryChange({
   );
   notifications.push(obj);
   if (!isPaused && !isCategoryPaused) {
-    createCategoryChangeNotification(obj, prevCategory, curCategory);
-    playSoundFor("category");
+    notify(() => {
+      createCategoryChangeNotification(obj, prevCategory, curCategory);
+      playSoundFor("category");
+    }, ["isCategoryPaused"]);
   }
 }
 
@@ -3068,6 +3071,7 @@ function maybeEmitTitleChange({
   liveContent,
   currentCategoryUrl,
   isPrime,
+  notify = (fn) => fn(),
 }) {
   const prev = norm(prevTitle);
   const cur = norm(curTitle);
@@ -3099,8 +3103,10 @@ function maybeEmitTitleChange({
   );
   notifications.push(obj);
   if (!isPaused && !isLiveTitlePaused) {
-    createLiveTitleChangeNotification(obj, prevTitle, curTitle);
-    playSoundFor("liveTitle");
+    notify(() => {
+      createLiveTitleChangeNotification(obj, prevTitle, curTitle);
+      playSoundFor("liveTitle");
+    }, ["isLiveTitlePaused"]);
   }
 }
 
@@ -3122,6 +3128,7 @@ function maybeEmitComboChange({
   isLiveTitlePaused,
   liveContent,
   isPrime,
+  notify = (fn) => fn(),
 }) {
   const prevC = norm(prevCategory),
     curC = norm(curCategory);
@@ -3157,27 +3164,28 @@ function maybeEmitComboChange({
   notifications.push(obj);
 
   if (!isPaused && !(isCategoryPaused && isLiveTitlePaused)) {
-    createCategoryAndLiveTitleChangeNotification(
-      obj,
-      prevCategory,
-      curCategory,
-      prevTitle,
-      curTitle,
-    );
-    playSoundFor("combo");
+    notify(() => {
+      createCategoryAndLiveTitleChangeNotification(
+        obj,
+        prevCategory,
+        curCategory,
+        prevTitle,
+        curTitle,
+      );
+      playSoundFor("combo");
+    }, ["isCategoryPaused", "isLiveTitlePaused"]);
   }
   return true;
 }
 
 // --- 모든 확인 작업을 통합하고 일괄 처리 ---
 async function checkFollowedChannels() {
+  if (isChecking) return;
   if (!navigator.onLine) {
     console.warn("Network unavailable, verification skipped.");
-    isChecking = false;
     return;
   }
 
-  if (isChecking) return;
   isChecking = true;
 
   try {
@@ -3296,6 +3304,8 @@ async function checkFollowedChannels() {
       "isPartyPaused",
       "isSubscriptionGiftPaused",
       "isLiveKeepPaused",
+      "liveBrowserEnabledAt",
+      "liveHistoryEnabledAt",
       "isLiveOffKeepPaused",
       "isCategoryKeepPaused",
       "isLiveTitleKeepPaused",
@@ -3424,6 +3434,10 @@ async function checkFollowedChannels() {
       isDropsKeepPaused,
       prevState.notificationHistory,
       dismissedSet,
+      {
+        browserEnabledAt: prevState.liveBrowserEnabledAt || 0,
+        historyEnabledAt: prevState.liveHistoryEnabledAt || 0,
+      },
     );
 
     const partyResult = await checkPartyStatus(
@@ -3616,6 +3630,15 @@ async function checkFollowedChannels() {
 
     await chrome.storage.local.set(nextStorageState);
 
+    // 상태/내역 저장에 성공한 뒤 발송한다. 후속 API나 저장 실패 시 재발송을 막는다.
+    for (const notify of liveResult.browserNotifications) {
+      try {
+        await notify();
+      } catch (error) {
+        console.warn("Failed to show live notification:", error);
+      }
+    }
+
     // 4. 새 알림이 있거나, 기존 알림에 대한 수정(패치)이 있었을 경우 배지를 업데이트
     const hasUpdates = allPatches.length > 0;
 
@@ -3706,6 +3729,7 @@ async function checkLiveStatus(
   isDropsKeepPaused,
   notificationHistory = [],
   dismissedSet = new Set(),
+  { browserEnabledAt = 0, historyEnabledAt = 0 } = {},
 ) {
   let _liveTotal = 0;
   let _liveErrors = 0;
@@ -3713,6 +3737,19 @@ async function checkLiveStatus(
   const newLiveStatus = { ...prevLiveStatus };
   const notifications = [];
   const livePartyInfo = new Map();
+  const browserNotifications = [];
+  const notify = (fn, pauseKeys = [], eventAt = 0, delayMs = 0) => {
+    browserNotifications.push(async () => {
+      if (delayMs) await sleep(delayMs);
+      // API 조회/저장 중 설정을 바꾼 경우에도 발송 직전의 설정을 따른다.
+      const current = await chrome.storage.local.get([
+        "isPaused", "liveBrowserEnabledAt", ...pauseKeys,
+      ]);
+      if (current.isPaused || (pauseKeys.length && pauseKeys.every((key) => current[key]))) return;
+      if (eventAt && eventAt < (current.liveBrowserEnabledAt || 0)) return;
+      await fn();
+    });
+  };
 
   const SUSPECT_THRESHOLD = 2;
 
@@ -3764,16 +3801,35 @@ async function checkLiveStatus(
       const currentpaidPromotion = liveContent?.paidPromotion;
 
       const isNotificationEnabled = channel.personalData.following.notification;
+      const prevStatus = prevLiveStatus[channelId];
+      const wasNotificationEnabled = prevStatus?.notificationEnabled === true;
+      const lastSeenOpenDate = prevStatus?.lastSeenOpenDate ?? prevOpenDate;
+      const startedAt = +parseTimestampFormat(currentOpenDate);
+      const lastSeenStartedAt = +parseTimestampFormat(lastSeenOpenDate);
+      // 알림 내역은 삭제/보존 한도로 사라질 수 있으므로 방송 상태로 중복을 판단한다.
+      // 처음 보거나 채널 알림을 다시 켠 경우는 현재 방송을 기준선으로만 저장한다.
+      const isNewSession =
+        !!prevStatus &&
+        wasNotificationEnabled &&
+        !!currentOpenDate &&
+        (!lastSeenOpenDate || startedAt > lastSeenStartedAt);
+      const canRecordStart =
+        isNewSession &&
+        Number.isFinite(startedAt) &&
+        startedAt >= historyEnabledAt;
+      const canNotifyStart = canRecordStart && startedAt >= browserEnabledAt;
       const isFastRestart =
         wasLive &&
         prevOpenDate &&
         currentOpenDate &&
         prevOpenDate !== currentOpenDate;
+      let queuedRestartEnd = false;
 
       // 빠른 재시작을 감지하여 'LIVE_OFF' 알림을 추론하는 로직 추가
       // 조건: 이전에 라이브였고, openDate가 이전과 달라졌다면
       if (
         isFastRestart &&
+        canRecordStart &&
         !isLiveKeepPaused &&
         !isLiveOffKeepPaused &&
         isNotificationEnabled
@@ -3799,32 +3855,27 @@ async function checkLiveStatus(
               prevOpenDate,
             ),
           );
-          if (!isPaused && !isLivePaused && !isLiveOffPaused) {
+          if (!isPaused && !isLivePaused && !isLiveOffPaused && canNotifyStart) {
             // Promise를 사용하여 '종료' 알림이 먼저 생성되도록 보장
-            await new Promise((resolve) => {
-              chrome.notifications.create(
-                `live-off-${channel.channelId}-${prevOpenDate}`, // ID 일치
-                createLiveOffNotification(channel, inferredCloseTimestamp),
-                () => resolve(),
-              );
-              playSoundFor("live");
-            });
-
-            // 1초 지연 후 '시작' 알림 생성
-            setTimeout(() => {
-              chrome.notifications.create(
-                `live-${channel.channelId}-${currentOpenDate}`,
-                createLiveNotification(channel, liveContent, isPrime),
-              );
-
-              playSoundFor("live");
-            }, 1000);
+            notify(
+              () => new Promise((resolve) => {
+                chrome.notifications.create(
+                  expectedNotificationId,
+                  createLiveOffNotification(channel, inferredCloseTimestamp),
+                  () => resolve(),
+                );
+                playSoundFor("live");
+              }),
+              ["isLiveOffPaused"],
+              startedAt,
+            );
+            queuedRestartEnd = true;
           }
         }
       }
 
       // --- 1. 방송 시작 이벤트 처리 ---
-      if (isNotificationEnabled && !isLiveKeepPaused) {
+      if (isNotificationEnabled && !isLiveKeepPaused && canRecordStart) {
         const expectedNotificationId = `live-${channelId}-${currentOpenDate}`;
         const notificationExists = notificationHistory.some(
           (n) => n.id === expectedNotificationId,
@@ -3832,13 +3883,14 @@ async function checkLiveStatus(
 
         if (!notificationExists && !dismissedSet.has(expectedNotificationId)) {
           notifications.push(createLiveObject(channel, liveContent, isPrime));
-          if (!isPaused && !isLivePaused && !isFastRestart) {
-            // "재시작"이 아닐 때만 즉시 알림
-            chrome.notifications.create(
-              `live-${channel.channelId}-${currentOpenDate}`,
-              createLiveNotification(channel, liveContent, isPrime),
-            );
-            playSoundFor("live");
+          if (!isPaused && !isLivePaused && canNotifyStart) {
+            notify(() => {
+              chrome.notifications.create(
+                expectedNotificationId,
+                createLiveNotification(channel, liveContent, isPrime),
+              );
+              playSoundFor("live");
+            }, ["isLivePaused"], startedAt, queuedRestartEnd ? 1000 : 0);
           }
         }
       }
@@ -3847,7 +3899,8 @@ async function checkLiveStatus(
       if (
         wasLive &&
         currentOpenDate === prevOpenDate &&
-        isNotificationEnabled
+        isNotificationEnabled &&
+        wasNotificationEnabled
       ) {
         const normalizedPrevCategory = norm(prevCategory);
         const normalizedCurrentCategory = norm(currentCategory);
@@ -3886,6 +3939,7 @@ async function checkLiveStatus(
                 isLiveTitlePaused,
                 liveContent,
                 isPrime,
+                notify,
               })
             : false;
 
@@ -3908,6 +3962,7 @@ async function checkLiveStatus(
               isCategoryPaused,
               liveContent,
               isPrime,
+              notify,
             });
           }
           // 라이브 제목 변경
@@ -3926,6 +3981,7 @@ async function checkLiveStatus(
               liveContent,
               currentCategoryUrl,
               isPrime,
+              notify,
             });
           }
           // 19세 연령 제한 변경 알림
@@ -3940,12 +3996,14 @@ async function checkLiveStatus(
             notifications.push(notificationObject);
 
             if (!isPaused && !isRestrictPaused) {
-              createLiveAdultChangeNotification(
-                notificationObject,
-                currentAdultMode,
-                liveContent,
-              );
-              playSoundFor("restrict");
+              notify(() => {
+                createLiveAdultChangeNotification(
+                  notificationObject,
+                  currentAdultMode,
+                  liveContent,
+                );
+                playSoundFor("restrict");
+              }, ["isRestrictPaused"]);
             }
           }
           // 같이보기 설정 알림
@@ -3959,8 +4017,10 @@ async function checkLiveStatus(
             notifications.push(notificationObject);
 
             if (!isPaused && !isWatchPartyPaused) {
-              createLiveWatchPartyNotification(notificationObject, liveContent);
-              playSoundFor("watchParty");
+              notify(() => {
+                createLiveWatchPartyNotification(notificationObject, liveContent);
+                playSoundFor("watchParty");
+              }, ["isWatchPartyPaused"]);
             }
           }
           // 드롭스 설정 변경 알림
@@ -3974,8 +4034,10 @@ async function checkLiveStatus(
             notifications.push(notificationObject);
 
             if (!isPaused && !isDropsPaused) {
-              createLiveDropsNotification(notificationObject, liveContent);
-              playSoundFor("drops");
+              notify(() => {
+                createLiveDropsNotification(notificationObject, liveContent);
+                playSoundFor("drops");
+              }, ["isDropsPaused"]);
             }
           }
         }
@@ -4000,6 +4062,9 @@ async function checkLiveStatus(
           ...cooldownState,
           live: true,
           openDate: currentOpenDate,
+          lastSeenOpenDate:
+            !lastSeenOpenDate || startedAt > lastSeenStartedAt
+              ? currentOpenDate : lastSeenOpenDate,
           currentLiveId: currentLiveId,
           category: currentCategory,
           categoryUrl: currentCategoryUrl,
@@ -4036,6 +4101,16 @@ async function checkLiveStatus(
     liveChannels.map((item) => item.channel.channelId),
   );
 
+  // 방송 중이 아닌 채널도 알림 설정을 추적해야 다음 방송과 OFF→ON을 구분할 수 있다.
+  for (const { channel } of followingList) {
+    if (liveChannelIds.has(channel.channelId)) continue;
+    newLiveStatus[channel.channelId] = {
+      live: false,
+      ...newLiveStatus[channel.channelId],
+      notificationEnabled: !!channel.personalData.following.notification,
+    };
+  }
+
   //방송 종료 감지 로직 시작
   const suspectChannelIds = Object.keys(prevLiveStatus).filter(
     (channelId) =>
@@ -4049,7 +4124,7 @@ async function checkLiveStatus(
 
     // 변경된 streak 값을 newLiveStatus에 우선 기록
     newLiveStatus[channelId] = {
-      ...prevLiveStatus[channelId],
+      ...newLiveStatus[channelId],
       _suspectStreak: nextStreak,
     };
 
@@ -4085,6 +4160,9 @@ async function checkLiveStatus(
     newLiveStatus[channelId] = {
       live: false,
       openDate: null,
+      lastSeenOpenDate:
+        prevLiveStatus[channelId]?.lastSeenOpenDate ||
+        prevLiveStatus[channelId]?.openDate || null,
       currentLiveId: null,
       category: null,
       categoryUrl: null,
@@ -4095,7 +4173,7 @@ async function checkLiveStatus(
       paidPromotion: false,
       isPrime: false,
       notificationEnabled:
-        prevLiveStatus[channelId]?.notificationEnabled || false,
+        newLiveStatus[channelId]?.notificationEnabled || false,
       _suspectStreak: 0,
     };
 
@@ -4112,16 +4190,22 @@ async function checkLiveStatus(
       const prevOpenDate = prevLiveStatus[channelId]?.openDate;
 
       // prevOpenDate가 있을 경우에만 알림을 생성(안전장치)
-      if (prevOpenDate) {
+      const expectedNotificationId = `live-off-${channelId}-${prevOpenDate}`;
+      if (
+        prevOpenDate &&
+        !existsOrDismissed(expectedNotificationId, notificationHistory, dismissedSet)
+      ) {
         notifications.push(
           createLiveOffObject(channelInfo, closeDate, prevOpenDate),
         );
         if (!isPaused && !isLiveOffPaused) {
-          chrome.notifications.create(
-            `live-off-${channelId}-${prevOpenDate}`,
-            createLiveOffNotification(channelInfo, closeDate),
-          );
-          playSoundFor("live");
+          notify(() => {
+            chrome.notifications.create(
+              expectedNotificationId,
+              createLiveOffNotification(channelInfo, closeDate),
+            );
+            playSoundFor("live");
+          }, ["isLiveOffPaused"]);
         }
       }
     }
@@ -4133,6 +4217,7 @@ async function checkLiveStatus(
     newStatus: newLiveStatus,
     notifications,
     livePartyInfo: livePartyInfo,
+    browserNotifications,
   };
 }
 

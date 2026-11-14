@@ -1504,17 +1504,30 @@ function setupToggle(toggleId, storageKey) {
   // 토글 상태 변경 시 이벤트 처리
   toggleElement.addEventListener("change", (event) => {
     const isPaused = !event.target.checked;
-    // 동적 키를 사용하여 올바른 스토리지 키에 값을 저장
-    chrome.storage.local.set({ [storageKey]: isPaused });
+    const changes = { [storageKey]: isPaused };
+
+    // 점검 사이에 OFF→ON 하더라도 켜기 전에 시작한 방송은 뒤늦게 알리지 않는다.
+    if (
+      !isPaused &&
+      ["isPaused", "isLivePaused", "isLiveKeepPaused"].includes(storageKey)
+    ) {
+      changes.liveBrowserEnabledAt = Date.now();
+      if (storageKey === "isLiveKeepPaused") {
+        changes.liveHistoryEnabledAt = changes.liveBrowserEnabledAt;
+      }
+    }
 
     if (storageKey.includes("Keep")) {
       const newToggleId = toggleId.replace("-keep", "");
       const newToggleElement = document.getElementById(newToggleId);
       const newStorageKey = storageKey.replace("Keep", "");
 
-      chrome.storage.local.set({ [newStorageKey]: isPaused });
+      changes[newStorageKey] = isPaused;
       newToggleElement.checked = !isPaused;
     }
+
+    // 설정과 기준 시각을 함께 저장해 점검이 중간 상태를 읽지 않도록 한다.
+    chrome.storage.local.set(changes);
   });
 }
 

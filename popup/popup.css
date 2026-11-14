@@ -217,13 +217,17 @@ svg {
   padding: 8px 12px;
 }
 
-#off-all-notification-btn {
+#channel-notification-settings-btn {
   margin-left: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--popup-fg);
   cursor: pointer;
   user-select: none;
 }
 
-#off-all-notification-btn > svg:hover {
+#channel-notification-settings-btn > svg:hover {
   animation: shake 0.4s linear 2;
 }
 
@@ -248,7 +252,7 @@ svg {
 #off-all-notification-check-wrapper {
   display: none;
   position: absolute;
-  z-index: 9999;
+  z-index: 10001;
   inset: 0;
   background: rgba(0, 0, 0, 0.45);
   backdrop-filter: saturate(1.2) blur(2px);
@@ -1724,7 +1728,7 @@ body.folded-view #toggle-fold-btn .icon-unfold {
 
 /* 툴팁 텍스트 박스 스타일 */
 #control-wrapper label.switch,
-#off-all-notification-btn,
+#channel-notification-settings-btn,
 #logpower-settings-btn,
 #sound-settings-open,
 #settings-btn,
@@ -1737,7 +1741,7 @@ body.folded-view #toggle-fold-btn .icon-unfold {
   position: relative;
 }
 #control-wrapper label.switch .tooltip-text,
-#off-all-notification-btn .tooltip-text,
+#channel-notification-settings-btn .tooltip-text,
 #logpower-settings-btn .tooltip-text,
 #sound-settings-open .tooltip-text,
 #settings-btn .tooltip-text,
@@ -1815,7 +1819,7 @@ body.folded-view #toggle-fold-btn .icon-unfold {
 
 /* 컨테이너에 마우스를 올렸을 때 툴팁 텍스트를 보이게 함 */
 #control-wrapper label.switch:hover .tooltip-text,
-#off-all-notification-btn:hover .tooltip-text,
+#channel-notification-settings-btn:hover .tooltip-text,
 #logpower-settings-btn:hover .tooltip-text,
 #sound-settings-open:hover .tooltip-text,
 #settings-btn:hover .tooltip-text,
@@ -3257,4 +3261,218 @@ body.folded-view #toggle-fold-btn .icon-unfold {
   .prediction-option-item.winner
   .prediction-option-text {
   color: #ffd66b;
+}
+
+/* 팔로잉 채널의 알림 기준 선택 */
+#channel-notification-settings-wrapper {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: var(--popup-overlay);
+  backdrop-filter: blur(2px);
+}
+
+.channel-notification-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  padding: 15px;
+  border: 1px solid var(--popup-border);
+  border-radius: 12px;
+  background: var(--popup-bg);
+  color: var(--popup-fg);
+  box-shadow: 0 8px 30px #0003;
+  font-size: 12px;
+}
+
+.channel-notification-header,
+.channel-notification-footer,
+.channel-notification-list-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.channel-notification-header { justify-content: space-between; }
+.channel-notification-header h1 { margin: 0; font-size: 18px; }
+.channel-notification-help { color: var(--popup-muted); line-height: 1.5; margin: 8px 0; }
+.channel-notification-modes { display: grid; gap: 6px; margin: 4px 0; padding: 0; border: 0; }
+.channel-notification-modes label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px;
+  border: 1px solid var(--popup-border);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.channel-notification-modes label:has(input:checked) { border-color: #42a669; background: var(--popup-hover); }
+.channel-notification-modes input { margin: 0; accent-color: #238d4e; }
+.channel-notification-modes strong { display: block; font-size: 12px; }
+.channel-notification-modes small { display: block; margin-top: 3px; color: var(--popup-muted); font-size: 11px; line-height: 1.4; }
+
+#channel-notification-custom { display: flex; flex-direction: column; flex: 1; min-height: 110px; margin-top: 6px; }
+#channel-notification-search {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--popup-border);
+  border-radius: 6px;
+  background: var(--popup-bg);
+  color: var(--popup-fg);
+  font-size: 12px;
+}
+.channel-notification-list-actions { margin: 7px 0; font-size: 11px; }
+#channel-notification-count { flex: 1; color: var(--popup-muted); }
+#channel-notification-list {
+  flex: 1;
+  min-height: 0;
+  max-height: 145px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--popup-border);
+  border-radius: 7px;
+}
+#channel-notification-list:empty { display: none; }
+#channel-notification-list > p { padding: 8px; color: var(--popup-muted); }
+.channel-notification-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--popup-divider);
+}
+.channel-notification-row:last-child { border-bottom: 0; }
+.channel-notification-row:hover { background: var(--popup-hover); }
+.channel-notification-row input { accent-color: #238d4e; }
+.channel-notification-row img { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; }
+.channel-notification-row span { min-width: 0; overflow-wrap: anywhere; }
+#channel-notification-load-status { margin: 5px 0; color: var(--popup-muted); }
+#channel-notification-load-status:empty { display: none; }
+.channel-notification-scope { font-size: 10px; }
+.channel-notification-remote-action { border-top: 1px solid var(--popup-divider); padding-top: 9px; margin-top: 4px; }
+.channel-notification-remote-action small { display: block; color: var(--popup-muted); margin: 5px 0 0; font-size: 10px; }
+.channel-notification-footer { justify-content: flex-end; padding-top: 12px; }
+#channel-notification-save-status { flex: 1; color: var(--popup-muted); font-size: 11px; overflow-wrap: anywhere; }
+
+.channel-notification-panel button {
+  padding: 6px 9px;
+  border: 1px solid var(--popup-border);
+  border-radius: 6px;
+  background: var(--popup-button-bg);
+  color: var(--popup-fg);
+  font-size: 11px;
+  cursor: pointer;
+}
+.channel-notification-panel button:hover { background: var(--popup-button-hover); }
+.channel-notification-panel button:disabled { opacity: 0.55; cursor: default; }
+#channel-notification-close { border: 0; padding: 4px 6px; font-size: 16px; }
+#channel-notification-save { background: #238d4e; color: white; border-color: #238d4e; }
+#channel-notification-save:hover { background: #1c7740; }
+#off-all-notification-btn { color: #c63a3a; }
+:root[data-theme="dark"] #off-all-notification-btn { color: #ff9797; }
+.channel-notification-panel :focus-visible,
+#channel-notification-settings-btn:focus-visible { outline: 2px solid #42a669; outline-offset: 2px; }
+
+.channel-notification-body { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 4px 4px; }
+.channel-notification-body > :not(#channel-notification-custom) { flex-shrink: 0; }
+.channel-notification-header, .channel-notification-footer { flex-shrink: 0; }
+
+.channel-notification-workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.channel-notification-body { flex: 1; }
+.channel-notification-modes .channel-notification-mode-short { display: none; }
+
+/* 직접 선택 중에는 목록과 선택한 채널을 나란히 표시한다. */
+body.channel-notification-editing { width: 746px; }
+.is-custom .channel-notification-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+}
+.is-custom .channel-notification-body { overflow: hidden; }
+.is-custom .channel-notification-body > .channel-notification-help:first-child,
+.is-custom .channel-notification-remote-action,
+.is-custom .channel-notification-modes small,
+.is-custom .channel-notification-modes .channel-notification-mode-full { display: none; }
+.is-custom .channel-notification-modes {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  margin: 2px 0 8px;
+}
+.is-custom .channel-notification-modes label { gap: 5px; padding: 8px 6px; }
+.is-custom .channel-notification-modes .channel-notification-mode-short { display: block; font-size: 11px; }
+.is-custom #channel-notification-custom { min-height: 0; }
+.is-custom #channel-notification-list { max-height: none; }
+
+#channel-notification-selected {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  border-left: 1px solid var(--popup-divider);
+  padding-left: 16px;
+}
+.channel-notification-selected-header {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+  margin: 2px 0 12px;
+}
+.channel-notification-selected-header h2 { flex: 1; margin: 0; font-size: 13px; }
+#channel-notification-selected-count {
+  display: inline-block;
+  padding: 2px 6px;
+  margin-left: 3px;
+  border-radius: 5px;
+  background: var(--popup-hover);
+  font-size: 11px;
+}
+#channel-notification-selected-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--popup-border);
+  border-radius: 7px;
+}
+#channel-notification-selected-list:empty { display: none; }
+.channel-notification-selected-row {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--popup-divider);
+}
+.channel-notification-selected-row:last-child { border-bottom: 0; }
+.channel-notification-selected-row img { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; }
+.channel-notification-selected-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-notification-selected-row button { font-size: 10px; padding: 4px 6px; }
+#channel-notification-selected-empty {
+  display: grid;
+  place-content: center;
+  flex: 1;
+  margin: 0;
+  padding: 16px;
+  border: 1px dashed var(--popup-border);
+  border-radius: 7px;
+  color: var(--popup-muted);
+  font-size: 11px;
+  line-height: 1.7;
+  text-align: center;
 }

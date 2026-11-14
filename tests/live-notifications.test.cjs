@@ -17,7 +17,11 @@ function harness(initial = {}) {
   const session = { cachedLoginStatus: { isLoggedIn: true } };
   const emitted = [];
   const errors = [];
-  const controls = { failCommit: false, failParty: false, beforeCommit: null };
+  const controls = { failCommit: false, failParty: false, beforeCommit: null, now: NOW };
+  class TestDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [controls.now])); }
+    static now() { return controls.now; }
+  }
   const storage = (data) => ({
     async get(keys) {
       if (typeof keys === "string") return { [keys]: structuredClone(data[keys]) };
@@ -47,7 +51,7 @@ function harness(initial = {}) {
   };
   const ctx = vm.createContext({
     console: { log() {}, warn() {}, error(...args) { errors.push(args); } },
-    navigator: { onLine: true }, Date, URL, AbortController, setTimeout, clearTimeout, structuredClone,
+    navigator: { onLine: true }, Date: TestDate, URL, AbortController, setTimeout, clearTimeout, structuredClone,
     chrome: {
       storage: { local: storage(store), session: storage(session), onChanged: event },
       notifications: {
@@ -70,6 +74,7 @@ function harness(initial = {}) {
   });
   vm.runInContext(source, ctx);
   vm.runInContext(`
+    realCheckers = {checkCommunityPosts, checkUploadedVideos, checkPartyStatus, checkPredictionStatus};
     fetchWithRetry = async (url) => {
       if (url.includes('/live-status')) {
         return {ok:true, json:async () => ({content:{status:'CLOSE',closeDate:new Date().toISOString()}})};
@@ -404,4 +409,227 @@ test("popup saves enable time and coupled settings in the same write", () => {
       assert.equal(writes[0].liveHistoryEnabledAt, writes[0].liveBrowserEnabledAt);
     }
   }
+});
+
+test("channel policy defaults to CHZZK and never mutates remote following data", () => {
+  const h = harness();
+  assert.equal(h.run("normalizeChannelNotificationSettings().mode"), "chzzk");
+  h.following[0].channel.personalData.following.notification = false;
+  const resolved = h.run("resolveChannelNotifications(testFollowing, {mode:'custom',channelIds:['test-channel','not-followed']})");
+  assert.equal(resolved.following[0].channel.personalData.following.notification, true);
+  assert.equal(resolved.following.length, 1);
+  assert.equal(h.following[0].channel.personalData.following.notification, false);
+});
+
+test("custom selection delivers new live events even when CHZZK notifications are off", async () => {
+  const h = harness({ channelNotificationSettings: { mode: "custom", channelIds: ["test-channel"] } });
+  h.following[0].channel.personalData.following.notification = false;
+  await h.start();
+  assert.deepEqual(h.emitted.map((n) => n.id), [idFor(NEW_START)]);
+});
+
+test("custom mode excludes unselected channels even when CHZZK notifications are on", async () => {
+  const h = harness({ channelNotificationSettings: { mode: "custom", channelIds: [] } });
+  await h.start();
+  assert.equal(h.emitted.length, 0);
+  assert.equal(h.store.notificationHistory.length, 0);
+});
+
+test("channel OFF keeps choices and existing read history", async () => {
+  const history = [{ id: "existing", type: "LIVE", timestamp: OLD_START, read: true }];
+  const h = harness({
+    channelNotificationSettings: { mode: "off", channelIds: ["test-channel"] },
+    notificationHistory: history,
+  });
+  await h.start();
+  assert.equal(h.emitted.length, 0);
+  assert.deepEqual(h.store.notificationHistory, history);
+  assert.deepEqual(h.store.channelNotificationSettings.channelIds, ["test-channel"]);
+});
+
+test("mode switches baseline ongoing broadcasts without replay and preserve choices", async () => {
+  const h = harness();
+  await h.check();
+  await h.run("saveChannelNotificationSettings({mode:'custom',channelIds:['test-channel']})");
+  await h.check();
+  h.controls.now++;
+  await h.run("saveChannelNotificationSettings({mode:'off',channelIds:['test-channel']})");
+  await h.check();
+  h.controls.now++;
+  await h.run("saveChannelNotificationSettings({mode:'custom',channelIds:['test-channel']})");
+  await h.check();
+  assert.equal(h.emitted.length, 0);
+  assert.deepEqual(h.store.channelNotificationSettings.channelIds, ["test-channel"]);
+  h.detail.openDate = NEW_START;
+  h.store.isLiveOffPaused = true;
+  await h.check();
+  assert.deepEqual(h.emitted.map((n) => n.id), [idFor(NEW_START)]);
+});
+
+test("adding another custom channel preserves the activation key of existing selections", async () => {
+  const h = harness();
+  await h.run("saveChannelNotificationSettings({mode:'custom',channelIds:['test-channel']})");
+  await h.check();
+  const key = h.store.liveStatus["test-channel"].notificationPolicyKey;
+  h.controls.now++;
+  await h.run("saveChannelNotificationSettings({mode:'custom',channelIds:['test-channel','another']})");
+  await h.check();
+  assert.equal(h.store.liveStatus["test-channel"].notificationPolicyKey, key);
+  assert.equal(h.emitted.length, 0);
+});
+
+test("remove and re-add between checks changes the activation key without replaying old starts", async () => {
+  const h = harness();
+  await h.run("saveChannelNotificationSettings({mode:'custom',channelIds:['test-channel']})");
+  await h.check();
+  const key = h.store.liveStatus["test-channel"].notificationPolicyKey;
+  h.controls.now++;
+  await h.run("saveChannelNotificationSettings({mode:'custom',channelIds:[]})");
+  h.controls.now++;
+  await h.run("saveChannelNotificationSettings({mode:'custom',channelIds:['test-channel']})");
+  await h.check();
+  assert.notEqual(h.store.liveStatus["test-channel"].notificationPolicyKey, key);
+  assert.equal(h.emitted.length, 0);
+});
+
+test("channel OFF leaves CHZZK lounge notifications under their own setting", async () => {
+  const h = harness({ channelNotificationSettings: { mode: "off" } });
+  h.run(`_nextTick = async () => 2;
+    checkLoungePosts = async (s, paused) => {testLoungePaused=paused;return {newStatus:s||{},notifications:[]};}`);
+  await h.check();
+  assert.equal(h.run("testLoungePaused"), false);
+});
+
+test("settings channel list paginates, deduplicates and reports login errors", async () => {
+  const h = harness();
+  h.run(`
+    fetchWithRetry = async url => ({json:async()=>({code:200,content:{totalPage:2,followingList:testFollowing}})});
+  `);
+  const channels = await h.run("getFollowingChannelsForSettings()");
+  assert.equal(channels.length, 1);
+  assert.equal(channels[0].id, "test-channel");
+  h.run("fetchWithRetry = async () => ({json:async()=>({code:401})})");
+  await assert.rejects(h.run("getFollowingChannelsForSettings()"), /로그인/);
+});
+
+function dateForChzzk(ms) {
+  const d = new Date(ms);
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()]
+    .map((part, index) => index ? String(part).padStart(2, "0") : String(part)).join("");
+}
+
+test("community posts before activation are baselined; posts after activation are delivered", async () => {
+  const h = harness();
+  h.run(`testFollowing[0].channel.notificationEnabledAt=${NOW};
+    getLatestCommunityPost=async()=>({commentId:1,content:'이전 글',attaches:[],createdDate:'${dateForChzzk(NOW - 1000)}'});`);
+  const old = await h.run("realCheckers.checkCommunityPosts(testFollowing, {}, new Set(['test-channel']), false, false, false)");
+  assert.equal(old.notifications.length, 0);
+  h.run(`testPosts=${JSON.stringify(old.newStatus)};
+    getLatestCommunityPost=async()=>({commentId:2,content:'새 글',attaches:[],createdDate:'${dateForChzzk(NOW + 1000)}'});`);
+  const fresh = await h.run("realCheckers.checkCommunityPosts(testFollowing, testPosts, new Set(['test-channel']), false, false, false)");
+  assert.equal(fresh.notifications.length, 1);
+  assert.equal(fresh.notifications[0].commentId, 2);
+});
+
+test("disabling a channel does not delete its community history", async () => {
+  const h = harness();
+  h.run(`testPostHistory=[{id:'kept',type:'POST',channelId:'test-channel',commentId:1,timestamp:new Date().toISOString()}]`);
+  const result = await h.run("realCheckers.checkCommunityPosts(testFollowing, {}, new Set(), false, false, false, testPostHistory)");
+  assert.equal(result.deletedIds.length, 0);
+});
+
+test("video selection does not backfill uploads before activation", async () => {
+  const h = harness({ firstInstallCutoffMs: NOW - 86400000 });
+  h.run(`testFollowing[0].channel.notificationEnabledAt=${NOW};
+    fetchWithRetry=async()=>({json:async()=>({code:200,content:{data:[
+      {videoNo:1,videoTitle:'이전 영상',channel:testFollowing[0].channel,publishDateAt:${NOW - 1000},publishDate:new Date(${NOW - 1000}).toISOString()},
+      {videoNo:2,videoTitle:'새 영상',channel:testFollowing[0].channel,publishDateAt:${NOW + 1000},publishDate:new Date(${NOW + 1000}).toISOString()}
+    ]}})});`);
+  const result = await h.run("realCheckers.checkUploadedVideos(testFollowing, {}, new Set(['test-channel']), [], new Set(), false, false, false)");
+  assert.equal(result.notifications.length, 1);
+  assert.equal(result.notifications[0].videoNo, 2);
+  assert.equal(result.newStatus["test-channel"].videoNo, 2);
+});
+
+test("party baseline does not backfill existing parties on later checks", async () => {
+  const h = harness();
+  h.run(`testFollowing[0].channel.party={partyNo:7};
+    testPolicy=resolveChannelNotifications(testFollowing,{mode:'custom',channelIds:['test-channel']});
+    fetchWithRetry=async()=>({json:async()=>({content:null})});
+    fetchPartyDetails=async n=>({partyNo:n,partyName:'테스트 파티',memberCount:1});
+    fetchAllPartyMembers=async()=>({host:{channelId:'host'},members:[],count:1});`);
+  const first = await h.run("realCheckers.checkPartyStatus(testPolicy.following, new Map(), {}, {}, false, false, false, new Set(['test-channel']))");
+  assert.equal(first.notifications.length, 0);
+  h.run(`testPartyState=${JSON.stringify(first.newStatus)};`);
+  const second = await h.run("realCheckers.checkPartyStatus(testPolicy.following, new Map(), testPartyState, {}, false, false, false, new Set(['test-channel']))");
+  assert.equal(second.notifications.length, 0);
+  h.run("testPolicy.following[0].channel.party.partyNo=8");
+  const next = await h.run("realCheckers.checkPartyStatus(testPolicy.following, new Map(), testPartyState, {}, false, false, false, new Set(['test-channel']))");
+  assert.equal(next.notifications.length, 1);
+  assert.equal(next.notifications[0].partyNo, 8);
+});
+
+test("active predictions establish a baseline; the next prediction is delivered", async () => {
+  const h = harness();
+  h.run(`testPredictionId=1;
+    testPolicy=resolveChannelNotifications(testFollowing,{mode:'custom',channelIds:['test-channel']});
+    fetchPredictionSummary=async()=>({predictionId:testPredictionId,status:'ACTIVE'});
+    fetchPredictionDetails=async()=>({predictionId:testPredictionId,status:'ACTIVE',predictionTitle:'승부예측',optionList:[]});`);
+  const first = await h.run("realCheckers.checkPredictionStatus(testPolicy.following, {}, false, false, false, new Set(['test-channel']))");
+  assert.equal(first.notifications.length, 0);
+  assert.equal(first.newStatus["test-channel"].predictionId, 1);
+  h.run(`testPredictionState=${JSON.stringify(first.newStatus)}`);
+  const second = await h.run("realCheckers.checkPredictionStatus(testPolicy.following, testPredictionState, false, false, false, new Set(['test-channel']))");
+  assert.equal(second.notifications.length, 0);
+  h.run("testPredictionId=2");
+  const next = await h.run("realCheckers.checkPredictionStatus(testPolicy.following, testPredictionState, false, false, false, new Set(['test-channel']))");
+  assert.equal(next.notifications.length, 1);
+  assert.equal(next.notifications[0].predictionId, 2);
+});
+
+test("saving channel settings waits for the current check to finish", async () => {
+  const h = harness();
+  h.run("isChecking=true");
+  const saved = h.run("saveChannelNotificationSettings({mode:'off',channelIds:['test-channel']})");
+  assert.equal(h.store.channelNotificationSettings, undefined);
+  h.run("isChecking=false");
+  await saved;
+  assert.equal(h.store.channelNotificationSettings.mode, "off");
+  assert.equal(h.run("isChecking"), false);
+});
+
+test("failed prediction baseline lookup retries without sending an old prediction", async () => {
+  const h = harness();
+  h.run(`testPolicy=resolveChannelNotifications(testFollowing,{mode:'custom',channelIds:['test-channel']});
+    testPrevious={'test-channel':{predictionId:9,status:'ACTIVE',lastNotifiedStatus:'ACTIVE'}};
+    fetchPredictionSummary=async()=>({predictionId:10,status:'ACTIVE'});
+    fetchPredictionDetails=async()=>{throw new Error('404')};`);
+  const failed = await h.run("realCheckers.checkPredictionStatus(testPolicy.following, testPrevious, false, false, false, new Set(['test-channel']))");
+  assert.equal(failed.notifications.length, 0);
+  assert.equal(failed.newStatus["test-channel"].notificationPolicyKey, undefined);
+  h.run(`testPrevious=${JSON.stringify(failed.newStatus)};
+    fetchPredictionDetails=async()=>({predictionId:10,status:'ACTIVE',optionList:[]});`);
+  const recovered = await h.run("realCheckers.checkPredictionStatus(testPolicy.following, testPrevious, false, false, false, new Set(['test-channel']))");
+  assert.equal(recovered.notifications.length, 0);
+  assert.equal(recovered.newStatus["test-channel"].predictionId, 10);
+});
+
+test("failed party baseline keeps the previous key and retries silently", async () => {
+  const h = harness();
+  h.run(`testFollowing[0].channel.party={partyNo:7};
+    testPolicy=resolveChannelNotifications(testFollowing,{mode:'custom',channelIds:['test-channel']});
+    fetchWithRetry=async()=>({json:async()=>({content:null})});
+    fetchPartyDetails=async()=>{throw new Error('HTTP 500')};`);
+  const failed = await h.run("realCheckers.checkPartyStatus(testPolicy.following, new Map(), {}, {}, false, false, false, new Set(['test-channel']))");
+  assert.equal(failed.notifications.length, 0);
+  assert.equal(failed.newStatus["test-channel"], undefined);
+});
+
+test("custom selection delivers a broadcast that starts after saving but before the next check", async () => {
+  const h = harness();
+  h.following[0].channel.personalData.following.notification = false;
+  await h.run("saveChannelNotificationSettings({mode:'custom',channelIds:['test-channel']})");
+  h.detail.openDate = NEW_START;
+  await h.check();
+  assert.deepEqual(h.emitted.map((n) => n.id), [idFor(NEW_START)]);
 });

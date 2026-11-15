@@ -36,6 +36,8 @@
 body {
   width: 434px;
   height: 584px;
+  /* 확장 페이지의 브라우저별 기본 글꼴 크기(Chrome 12px, Firefox 16px)를 통일한다. */
+  font-size: 12px;
   background: var(--popup-bg);
   color: var(--popup-fg);
   transition:
@@ -1263,6 +1265,13 @@ input:checked + .slider:before {
   margin: 8px 0;
 }
 
+.os-notification-guide {
+  margin: 8px auto;
+  font-weight: bold;
+  width: 90%;
+  word-break: keep-all;
+}
+
 #notification-check a {
   color: #007bff;
   text-decoration: none;
@@ -1390,6 +1399,10 @@ input:checked + .slider:before {
 }
 
 #display-limit-input {
+  flex: 1;
+  min-width: 0;
+  width: 0;
+  height: 22px;
   margin-left: 3px;
   text-align: center;
   border-radius: 5px;

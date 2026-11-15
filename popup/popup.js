@@ -1506,14 +1506,27 @@ function initializeThumbnailToggle() {
 /**
  * 3. 알림 권한 확인 관련 기능을 설정하는 함수
  */
+function getNotificationBrowserInfo() {
+  const ua = navigator.userAgent || "";
+  const gecko = chrome.runtime.getManifest().browser_specific_settings?.gecko;
+  if (gecko || /Firefox\//i.test(ua)) {
+    return { name: "Firefox", settingsUrl: "https://support.mozilla.org/kb/push-notifications-firefox", help: true };
+  }
+  if (/Edg\//i.test(ua)) {
+    return { name: "Microsoft Edge", settingsUrl: "edge://settings/content/notifications" };
+  }
+  if (/Whale\//i.test(ua)) {
+    return { name: "Naver Whale", settingsUrl: "whale://settings/content/notifications" };
+  }
+  return { name: "Google Chrome", settingsUrl: "chrome://settings/content/notifications" };
+}
+
 function setupNotificationChecker() {
   const testNotificationBtn = document.getElementById("test-notification-btn");
   const settingsLink = document.getElementById("settings-link");
-  const notificationCheckWrapper = document.getElementById(
-    "notification-check-wrapper"
-  );
+  const notificationCheckWrapper = document.getElementById("notification-check-wrapper");
+  const browser = getNotificationBrowserInfo();
 
-  // 테스트 알림 버튼
   testNotificationBtn.addEventListener("click", () => {
     chrome.notifications.create("test-notification", {
       type: "basic",
@@ -1524,47 +1537,41 @@ function setupNotificationChecker() {
     notificationCheckWrapper.style.display = "none";
   });
 
-  // 설정 페이지 링크
+  // Firefox는 내부 설정 URL을 확장에서 열 수 없어 공식 도움말로 연결한다.
+  settingsLink.href = browser.settingsUrl;
+  settingsLink.textContent = `${browser.name} 알림 ${browser.help ? "도움말" : "설정"}`;
   settingsLink.addEventListener("click", (event) => {
     event.preventDefault();
-    chrome.tabs.create({ url: "chrome://settings/content/notifications" });
+    chrome.tabs.create({ url: browser.settingsUrl });
   });
-
-  // OS별 안내 문구 표시
   showOSNotificationGuide();
 }
 
-// OS를 확인하고 플랫폼에 맞는 알림 설정 안내를 제공하는 함수
 function showOSNotificationGuide() {
-  const testNotificationBtn = document.getElementById("test-notification-btn");
-  // OS를 확인하여 macOS 사용자에게 추가 안내를 제공
+  const browser = getNotificationBrowserInfo();
   chrome.runtime.getPlatformInfo((platformInfo) => {
+    const infoText = document.querySelector("#notification-check-wrapper .info-text");
+    const testNotificationBtn = document.getElementById("test-notification-btn");
+    if (!infoText) return;
+    let guide = document.getElementById("os-notification-guide");
+    if (!["mac", "win"].includes(platformInfo.os)) {
+      guide?.remove();
+      return;
+    }
+    if (!guide) {
+      guide = document.createElement("p");
+      guide.id = "os-notification-guide";
+      guide.className = "os-notification-guide";
+      infoText.parentNode.insertBefore(guide, testNotificationBtn);
+    }
+    const path = document.createElement("strong");
     if (platformInfo.os === "mac") {
-      const infoText = document.querySelector(
-        "#notification-check-wrapper .info-text"
-      );
-      if (infoText) {
-        // 기존 안내 문구 뒤에 macOS 전용 안내를 추가
-        const macInfo = document.createElement("p");
-        macInfo.innerHTML =
-          "macOS에서는 <strong>'시스템 설정 > 알림 > Google Chrome'</strong>에서 알림을 허용해야 합니다.";
-        macInfo.style.cssText =
-          "margin: 8px auto;font-weight: bold;width: 90%;word-break: keep-all;";
-        infoText.parentNode.insertBefore(macInfo, testNotificationBtn);
-      }
-    } else if (platformInfo.os === "win") {
-      const infoText = document.querySelector(
-        "#notification-check-wrapper .info-text"
-      );
-      if (infoText) {
-        // 기존 안내 문구 뒤에 winOS 전용 안내를 추가
-        const winInfo = document.createElement("p");
-        winInfo.innerHTML =
-          "Windows에서는 <strong>'설정 > 시스템 > 알림'</strong>에서<br> Chrome 알림이 켜져 있고, '집중 지원(방해 금지 모드)'이 꺼져있는지 확인해주세요.";
-        winInfo.style.cssText =
-          "margin: 8px auto;font-weight: bold;width: 90%;word-break: keep-all;";
-        infoText.parentNode.insertBefore(winInfo, testNotificationBtn);
-      }
+      path.textContent = `'시스템 설정 > 알림 > ${browser.name}'`;
+      guide.replaceChildren("macOS에서는 ", path, "에서 알림을 허용해야 합니다.");
+    } else {
+      path.textContent = "'설정 > 시스템 > 알림'";
+      guide.replaceChildren("Windows에서는 ", path,
+        `에서 ${browser.name} 알림이 켜져 있고, '집중 지원(방해 금지 모드)'이 꺼져 있는지 확인해주세요.`);
     }
   });
 }

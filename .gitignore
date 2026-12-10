@@ -304,6 +304,7 @@ dist/
 
 scripts/*
 !scripts/package-store.sh
+!scripts/firefox-manifest.cjs
 
 # Visual Studio 6 build log
 *.plg

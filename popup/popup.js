@@ -1093,7 +1093,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   initializeThumbnailToggle();
   setupNotificationChecker();
   initializeDisplayLimitSettings();
-  initializeSoundSettings();
+  // Firefox는 커스텀 사운드(offscreen)를 지원하지 않아 알림 기본음을 쓰므로 설정을 숨긴다.
+  if (isFirefoxExtension()) {
+    document.getElementById("sound-settings-open")?.classList.add("hidden");
+  } else {
+    initializeSoundSettings();
+  }
   initializeBadgeClickAction();
   wireSummaryManualButtons();
   updateDonationAmounts();
@@ -1508,8 +1513,7 @@ function initializeThumbnailToggle() {
  */
 function getNotificationBrowserInfo() {
   const ua = navigator.userAgent || "";
-  const gecko = chrome.runtime.getManifest().browser_specific_settings?.gecko;
-  if (gecko || /Firefox\//i.test(ua)) {
+  if (isFirefoxExtension()) {
     return { name: "Firefox", settingsUrl: "https://support.mozilla.org/kb/push-notifications-firefox", help: true };
   }
   if (/Edg\//i.test(ua)) {
@@ -1519,6 +1523,14 @@ function getNotificationBrowserInfo() {
     return { name: "Naver Whale", settingsUrl: "whale://settings/content/notifications" };
   }
   return { name: "Google Chrome", settingsUrl: "chrome://settings/content/notifications" };
+}
+
+function isFirefoxExtension() {
+  try {
+    if (String(chrome.runtime.getURL("")).startsWith("moz-extension:")) return true;
+  } catch {}
+  const gecko = chrome.runtime.getManifest?.()?.browser_specific_settings?.gecko;
+  return !!gecko || /Firefox\//i.test(navigator.userAgent || "");
 }
 
 function setupNotificationChecker() {

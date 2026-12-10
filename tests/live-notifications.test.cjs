@@ -923,3 +923,70 @@ test("an existing gift expiration reminder is baselined on first lookup and futu
   assert.equal(next.notifications.length, 1);
   assert.equal(next.notifications[0].type, 'SUBSCRIPTION_GIFT_EXPIRING');
 });
+
+// Firefox notifications 스키마에 없는 속성이 있으면 create가 거부되는 동작을 흉내 낸다.
+function useFirefoxNotifications(h) {
+  h.run(`
+    chrome.runtime.getURL = (p = '') => 'moz-extension://test-id/' + p;
+    const allowedNotificationKeys = new Set(['type','iconUrl','appIconMaskUrl','title','message',
+      'contextMessage','priority','eventTime','imageUrl','items','progress','isClickable']);
+    const recordNotification = chrome.notifications.create;
+    chrome.notifications.create = (id, options, callback) => {
+      for (const key of Object.keys(options)) {
+        if (!allowedNotificationKeys.has(key)) {
+          throw new Error('Type error for parameter options (Unexpected property "' + key + '") for notifications.create.');
+        }
+      }
+      return recordNotification(id, options, callback);
+    };
+  `);
+}
+
+test("Firefox drops Chrome-only notification options so live starts are delivered", async () => {
+  const h = harness();
+  useFirefoxNotifications(h);
+  await h.start();
+  assert.deepEqual(h.emitted.map((n) => n.id), [idFor(NEW_START)]);
+  assert.equal("requireInteraction" in h.emitted[0].options, false);
+  assert.equal("silent" in h.emitted[0].options, false);
+  assert.equal(h.emitted[0].options.title.includes("라이브 시작"), true);
+});
+
+test("Firefox delivers in-live change alerts without aborting the check", async () => {
+  const h = harness();
+  useFirefoxNotifications(h);
+  await h.check();
+  h.detail.liveCategoryValue = "새 게임";
+  await h.check();
+  assert.equal(h.emitted.length, 1);
+  assert.equal("silent" in h.emitted[0].options, false);
+  assert.equal(h.store.notificationHistory.length, 1);
+});
+
+test("Chrome keeps requireInteraction and silent options", async () => {
+  const h = harness();
+  await h.start();
+  assert.equal(h.emitted[0].options.requireInteraction, false);
+  assert.equal(h.emitted[0].options.silent, true);
+});
+
+test("a failing browser notification never throws into the caller", () => {
+  const h = harness();
+  h.run("chrome.notifications.create = () => { throw new Error('boom'); }; testCallbackCalled = false;");
+  h.run("createBrowserNotification('x', {type:'basic',title:'t',message:'m'}, () => { testCallbackCalled = true; })");
+  assert.equal(h.run("testCallbackCalled"), true);
+  assert.doesNotThrow(() => h.run("createBrowserNotification('y', {type:'basic',title:'t',message:'m'})"));
+});
+
+test("Firefox skips custom sounds and offscreen documents", async () => {
+  const h = harness({ soundGlobal: { enabled: true, volume: 1 } });
+  h.run(`
+    chrome.runtime.getURL = (p = '') => 'moz-extension://test-id/' + p;
+    testOffscreenCalls = 0;
+    chrome.offscreen = { hasDocument: async () => { testOffscreenCalls++; return false; },
+      createDocument: async () => { testOffscreenCalls++; } };
+    chrome.runtime.sendMessage = async () => { testOffscreenCalls++; };
+  `);
+  await h.run("realCheckers.playSoundFor('live')");
+  assert.equal(h.run("testOffscreenCalls"), 0);
+});

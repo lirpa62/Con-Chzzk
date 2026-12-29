@@ -923,3 +923,132 @@ test("an existing gift expiration reminder is baselined on first lookup and futu
   assert.equal(next.notifications.length, 1);
   assert.equal(next.notifications[0].type, 'SUBSCRIPTION_GIFT_EXPIRING');
 });
+
+// Firefox notifications 스키마에 없는 속성이 있으면 create가 거부되는 동작을 흉내 낸다.
+function useFirefoxNotifications(h) {
+  h.run(`
+    chrome.runtime.getURL = (p = '') => 'moz-extension://test-id/' + p;
+    const allowedNotificationKeys = new Set(['type','iconUrl','appIconMaskUrl','title','message',
+      'contextMessage','priority','eventTime','imageUrl','items','progress','isClickable']);
+    const recordNotification = chrome.notifications.create;
+    chrome.notifications.create = (id, options, callback) => {
+      for (const key of Object.keys(options)) {
+        if (!allowedNotificationKeys.has(key)) {
+          throw new Error('Type error for parameter options (Unexpected property "' + key + '") for notifications.create.');
+        }
+      }
+      return recordNotification(id, options, callback);
+    };
+  `);
+}
+
+test("Firefox drops Chrome-only notification options so live starts are delivered", async () => {
+  const h = harness();
+  useFirefoxNotifications(h);
+  await h.start();
+  assert.deepEqual(h.emitted.map((n) => n.id), [idFor(NEW_START)]);
+  assert.equal("requireInteraction" in h.emitted[0].options, false);
+  assert.equal("silent" in h.emitted[0].options, false);
+  assert.equal(h.emitted[0].options.title.includes("라이브 시작"), true);
+});
+
+test("Firefox delivers in-live change alerts without aborting the check", async () => {
+  const h = harness();
+  useFirefoxNotifications(h);
+  await h.check();
+  h.detail.liveCategoryValue = "새 게임";
+  await h.check();
+  assert.equal(h.emitted.length, 1);
+  assert.equal("silent" in h.emitted[0].options, false);
+  assert.equal(h.store.notificationHistory.length, 1);
+});
+
+test("Chrome keeps requireInteraction and silent options", async () => {
+  const h = harness();
+  await h.start();
+  assert.equal(h.emitted[0].options.requireInteraction, false);
+  assert.equal(h.emitted[0].options.silent, true);
+});
+
+test("a failing browser notification never throws into the caller", () => {
+  const h = harness();
+  h.run("chrome.notifications.create = () => { throw new Error('boom'); }; testCallbackCalled = false;");
+  h.run("createBrowserNotification('x', {type:'basic',title:'t',message:'m'}, () => { testCallbackCalled = true; })");
+  assert.equal(h.run("testCallbackCalled"), true);
+  assert.doesNotThrow(() => h.run("createBrowserNotification('y', {type:'basic',title:'t',message:'m'})"));
+});
+
+// Chrome(offscreen 메시지)과 Firefox(Audio 직접 재생) 어느 쪽이든 재생된 파일을 기록한다.
+function useSoundRecorder(h) {
+  h.run(`
+    testPlayed = [];
+    chrome.runtime.getURL = (p = '') => 'chrome-extension://test-id/' + p;
+    chrome.runtime.sendMessage = async (m) => { testPlayed.push(m.file); };
+    chrome.offscreen = { hasDocument: async () => true };
+    testAudios = [];
+    Audio = class {
+      constructor(url) { this.url = url; this.paused = true; this.ended = false; testAudios.push(this); }
+      async play() { this.paused = false; testPlayed.push(this.url.replace('chrome-extension://test-id/', '')); }
+      pause() { this.paused = true; }
+    };
+    finishAudios = () => testAudios.forEach((a) => { a.paused = true; a.ended = true; });
+  `);
+  return () => Array.from(h.run("testPlayed"));
+}
+
+test("simultaneous alerts play only the first sound; later alerts sound again", async () => {
+  const h = harness({ soundGlobal: { enabled: true, volume: 1 } });
+  const played = useSoundRecorder(h);
+  await h.run("Promise.all(['live','category','video'].map((k) => realCheckers.playSoundFor(k)))");
+  assert.deepEqual(played(), ["sounds/notification_1.wav"]);
+  h.run("finishAudios()");
+  h.controls.now += 2999;
+  await h.run("realCheckers.playSoundFor('live')");
+  assert.equal(played().length, 1);
+  h.controls.now += 1;
+  await h.run("realCheckers.playSoundFor('category')");
+  assert.deepEqual(played(), ["sounds/notification_1.wav", "sounds/notification_3.wav"]);
+});
+
+test("a disabled sound does not silence the next enabled one", async () => {
+  const h = harness({
+    soundGlobal: { enabled: true, volume: 1 },
+    soundSettings: { category: { enabled: false } },
+  });
+  const played = useSoundRecorder(h);
+  await h.run("realCheckers.playSoundFor('category')");
+  await h.run("realCheckers.playSoundFor('live')");
+  assert.deepEqual(played(), ["sounds/notification_1.wav"]);
+});
+
+test("offscreen playback skips alerts while a sound is playing but previews still interrupt", async () => {
+  const played = [];
+  const audios = [];
+  let listener;
+  class FakeAudio {
+    constructor(url) { this.url = url; this.paused = true; this.ended = false; audios.push(this); }
+    async play() { this.paused = false; this.ended = false; played.push(this.url); }
+    pause() { this.paused = true; }
+  }
+  const node = { connect: (next) => next, gain: { value: 1 } };
+  const ctx = vm.createContext({
+    console, Audio: FakeAudio, setTimeout: () => 0, clearTimeout() {},
+    self: { AudioContext: class { createMediaElementSource() { return node; } createGain() { return node; } } },
+    chrome: { runtime: { getURL: (p) => p, onMessage: { addListener(fn) { listener = fn; } } } },
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../offscreen.js"), "utf8"), ctx);
+  const send = async (type, file) => {
+    listener({ type, file, volume: 1 });
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  await send("OFFSCREEN_PLAY", "long.mp3");
+  await send("OFFSCREEN_PLAY", "second.wav");
+  assert.deepEqual(played, ["long.mp3"]);
+  await send("OFFSCREEN_PREVIEW", "preview.wav");
+  assert.deepEqual(played, ["long.mp3", "preview.wav"]);
+  assert.equal(audios[0].paused, true);
+  audios[1].paused = true;
+  audios[1].ended = true;
+  await send("OFFSCREEN_PLAY", "second.wav");
+  assert.deepEqual(played, ["long.mp3", "preview.wav", "second.wav"]);
+});

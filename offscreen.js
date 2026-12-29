@@ -90,6 +90,13 @@ function stopAllAudios() {
   }
 }
 
+function isAnyAudioPlaying() {
+  for (const { audio } of audioCache.values()) {
+    if (!audio.paused && !audio.ended) return true;
+  }
+  return false;
+}
+
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === "OFFSCREEN_PREVIEW" || msg?.type === "OFFSCREEN_PLAY") {
     (async () => {
@@ -99,6 +106,8 @@ chrome.runtime.onMessage.addListener((msg) => {
 
         // 미리듣기만 기존 재생 강제 중지(겹침 방지)
         if (msg.type === "OFFSCREEN_PREVIEW") stopAllAudios();
+        // 알림음은 이미 재생 중인 소리가 있으면 건너뛴다.
+        else if (isAnyAudioPlaying()) return;
 
         const { audio, gain } = await getAudioBySpec(url);
         audio.currentTime = 0;

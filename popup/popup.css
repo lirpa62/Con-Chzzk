@@ -1972,6 +1972,20 @@ body.folded-view #toggle-fold-btn .icon-unfold {
   border-radius: 5px;
   padding: 5px;
 }
+/* 마지막 줄의 빈 두 칸에 놓아 팝업 높이가 늘지 않게 한다. */
+.os-sound-guide {
+  grid-column: span 2;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: 8px;
+  border-radius: 5px;
+  background-color: #ffffffb1;
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: center;
+  word-break: keep-all;
+}
 .sound-master-row .slider {
   background-color: #9f9f9f;
 }
@@ -2825,6 +2839,7 @@ body.folded-view #toggle-fold-btn .icon-unfold {
 [id*="-control-wrapper"],
 .sound-master-row,
 .sound-settings-grid .row,
+.os-sound-guide,
 .hint,
 .uploaded-sound-item,
 #bookmarks-panel .row,

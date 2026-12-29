@@ -82,15 +82,19 @@
 
 ---
 
-## 📦 스토어 제출용 ZIP 생성
+## 📦 스토어 제출용 파일 생성
 
 스토어 제출에 필요한 확장프로그램 파일만 묶으려면 아래 명령어를 실행하세요.
 
 ```bash
-./scripts/package-store.sh
+./scripts/package-store.sh          # Chrome, Edge, Whale
+./scripts/package-store.sh firefox  # Firefox
 ```
 
-생성된 ZIP 파일은 `dist/Con-Chzzk-v{버전}.zip` 경로에 저장됩니다.
+- Chrome, Edge, Whale: `dist/Con-Chzzk-v{버전}.zip`
+- Firefox: `dist/Con-Chzzk-Firefox-v{버전}.xpi`
+
+Firefox용 `manifest.json`은 원본에서 자동으로 변환됩니다. 개발 중에는 `dist/firefox/manifest.json`을 Firefox의 `about:debugging`에서 바로 로드할 수 있습니다.
 
 ---
 
@@ -106,8 +110,15 @@
 ## 📝 업데이트 내역 (Changelog)
 
 <details>
-<summary><b>버전 기록 펼쳐보기 (1.0.1 ~ 1.7.14)</b></summary>
+<summary><b>버전 기록 펼쳐보기 (1.0.1 ~ 1.7.14.1)</b></summary>
 <br>
+
+**[1.7.14.1 업데이트 내용]**
+
+- 알림이 한꺼번에 올 때 알림 사운드가 겹치지 않도록 개선했어요.
+- (Firefox) 라이브 시작 등 실제 알림이 표시되지 않던 문제를 수정했어요.
+- (Firefox) 주기 점검 중에 알림을 클릭해도 새 탭이 바로 열리도록 수정했어요.
+- (Firefox) 알림 사운드 설정에 OS 알림음을 끄는 방법을 안내했어요.
 
 **[1.7.14 업데이트 내용]**
 
@@ -134,6 +145,11 @@
 
 - 팝업 알림 항목의 투명 링크 오버레이를 제거해 커뮤니티 첨부 이미지 확대와 새 탭 열기 동작이 충돌하지 않도록 개선했어요.
 - 팝업 알림에서 Ctrl/Cmd+클릭, 휠 클릭, 우클릭 새 탭 열기를 확장 프로그램 내부 처리로 안정화했어요.
+
+**[1.7.10.1 업데이트 내용]**
+
+- (Firefox) 로그인 상태 확인이 실패할 수 있던 문제를 보완했어요.
+- (Firefox) 팝업에서 로그인 상태 문구와 알림 시간 표시가 크게 보이던 문제를 조정했어요.
 
 **[1.7.10 업데이트 내용]**
 

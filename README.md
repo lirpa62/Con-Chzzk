@@ -107,6 +107,16 @@ Firefox용 `manifest.json`은 원본에서 자동으로 변환됩니다. 개발 
 
 ---
 
+## 📄 라이선스
+
+콘치즈의 소스 코드는 [MIT 라이선스](LICENSE)로 배포됩니다. 아래 항목에는 MIT 라이선스가 적용되지 않습니다.
+
+- **글꼴**: Pretendard는 [SIL Open Font License 1.1](fonts/LICENSE-Pretendard.txt)을 따릅니다.
+- **알림 사운드**: 파일마다 라이선스가 다르며, 비상업적 용도로만 쓸 수 있는 파일도 있습니다. 제작자와 라이선스는 [사운드 출처](sounds/CREDITS.md)에서 확인하세요.
+- **치지직 관련 이름, 로고, 이미지**: 권리는 각 권리자에게 있습니다.
+
+---
+
 ## 📝 업데이트 내역 (Changelog)
 
 <details>

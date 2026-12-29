@@ -6153,6 +6153,24 @@ async function mountUploadUIOnce(refresh) {
   await renderUploadedList(uploadList, refresh);
 }
 
+// Firefox 알림 API는 무음을 지원하지 않아, OS 알림음은 시스템 설정에서 끄도록 안내한다.
+async function buildOsSoundGuide() {
+  const { os } = await chrome.runtime.getPlatformInfo();
+  const path = {
+    mac: "시스템 설정 > 알림 > Firefox",
+    win: "설정 > 시스템 > 알림 > Firefox",
+  }[os] || "OS의 알림 설정 > Firefox";
+  const guide = document.createElement("p");
+  guide.className = "os-sound-guide";
+  const title = document.createElement("strong");
+  title.textContent = "OS 알림음을 끄려면";
+  const target = document.createElement("strong");
+  target.textContent = path;
+  guide.append(title, document.createElement("br"), target, "에서 소리를 꺼 주세요.",
+    document.createElement("br"), "Firefox의 모든 알림에 적용됩니다.");
+  return guide;
+}
+
 async function initializeSoundSettings() {
   const openBtn = document.getElementById("sound-settings-open");
   const panel = document.getElementById("sound-settings-panel");
@@ -6183,6 +6201,7 @@ async function initializeSoundSettings() {
 
     // 완성된 모든 row를 한 번에 DOM에 추가
     rows.forEach((row) => grid.appendChild(row));
+    grid.appendChild(await buildOsSoundGuide());
 
     panel.insertBefore(buildMasterRow(), grid);
 

@@ -67,6 +67,57 @@ const LOGPOWER_WATCH_REWARD_AMOUNTS = [10, 12, 20];
 const LOGPOWER_LIVE_GUARD_ALARM_PREFIX = "logpower:live-guard:";
 const LOGPOWER_LIVE_GUARD_INTERVAL_MINUTES = 1;
 
+// Firefox의 notifications 스키마에는 Chrome 전용 옵션이 없어서, 포함되면
+// "Unexpected property" 오류로 알림 생성 자체가 거부된다. 공통 래퍼에서 제거한다.
+const FIREFOX_UNSUPPORTED_NOTIFICATION_OPTIONS = [
+  "requireInteraction",
+  "silent",
+  "buttons",
+];
+
+function isFirefoxRuntime() {
+  try {
+    return String(chrome.runtime.getURL("")).startsWith("moz-extension:");
+  } catch {
+    return false;
+  }
+}
+
+function toBrowserNotificationOptions(options) {
+  if (!options || !isFirefoxRuntime()) return options;
+  const sanitized = { ...options };
+  for (const key of FIREFOX_UNSUPPORTED_NOTIFICATION_OPTIONS) {
+    delete sanitized[key];
+  }
+  return sanitized;
+}
+
+// 브라우저 알림 실패가 점검/저장 흐름을 끊지 않도록 오류를 여기서 흡수한다.
+function createBrowserNotification(id, options, callback) {
+  const finalOptions = toBrowserNotificationOptions(options);
+  try {
+    if (typeof callback === "function") {
+      chrome.notifications.create(id, finalOptions, (...args) => {
+        const lastError = chrome.runtime.lastError;
+        if (lastError) {
+          console.warn("[notifications] create failed:", lastError.message);
+        }
+        callback(...args);
+      });
+      return;
+    }
+    const result = chrome.notifications.create(id, finalOptions);
+    if (result && typeof result.catch === "function") {
+      result.catch((error) =>
+        console.warn("[notifications] create failed:", error),
+      );
+    }
+  } catch (error) {
+    console.warn("[notifications] create failed:", error);
+    if (typeof callback === "function") callback();
+  }
+}
+
 // *** 실행 잠금을 위한 전역 변수 ***
 let isChecking = false;
 const donationInfoTtlMap = new Map();
@@ -1410,6 +1461,14 @@ async function getBackgroundAudioUrl(spec) {
   return chrome.runtime.getURL(spec);
 }
 
+function isBackgroundAudioPlaying() {
+  return (
+    !!currentBackgroundAudio &&
+    !currentBackgroundAudio.paused &&
+    !currentBackgroundAudio.ended
+  );
+}
+
 async function playBackgroundAudio(spec, volume, { stopOthers = false } = {}) {
   if (stopOthers && currentBackgroundAudio) {
     currentBackgroundAudio.pause();
@@ -1473,7 +1532,12 @@ async function getSoundSettings() {
   return merged;
 }
 
+// 알림이 한꺼번에 와도 소리가 겹치지 않도록, 첫 소리만 재생하고 이 시간 동안은 건너뛴다.
+const SOUND_MIN_GAP_MS = 3000;
+let lastSoundAt = 0;
+
 async function playSoundFor(kind) {
+  let claimedAt = 0;
   try {
     const settings = await getSoundSettings();
     const s = settings[kind] ||
@@ -1482,6 +1546,13 @@ async function playSoundFor(kind) {
 
     const g = await getSoundGlobal();
     if (!g.enabled) return;
+
+    if (isBackgroundAudioPlaying()) return;
+    // 확인과 기록 사이에 await가 없어야 동시에 호출돼도 하나만 통과한다.
+    const now = Date.now();
+    const elapsed = now - lastSoundAt;
+    if (elapsed >= 0 && elapsed < SOUND_MIN_GAP_MS) return;
+    lastSoundAt = claimedAt = now;
 
     const filePath =
       s.file && String(s.file).startsWith("idb:") ? s.file : `sounds/${s.file}`;
@@ -1502,6 +1573,8 @@ async function playSoundFor(kind) {
 
     await playBackgroundAudio(filePath, volume);
   } catch (e) {
+    // 재생하지 못했다면 다음 알림 소리까지 막지 않는다.
+    if (claimedAt && lastSoundAt === claimedAt) lastSoundAt = 0;
     console.warn("[sound] failed:", e);
   }
 }
@@ -2376,7 +2449,7 @@ function createLogPowerNotification(entry) {
     baseTotalAmount + totalClaimed
   ).toLocaleString()}\n${lines || "세부 항목 없음"}`;
 
-  chrome.notifications.create(id, {
+  createBrowserNotification(id, {
     type: "basic",
     iconUrl: channelImageUrl || "icon_128.png",
     title,
@@ -2860,7 +2933,7 @@ async function notifyLogPowerSummary(kind, agg, start, end, label) {
 
   if (!paused) {
     // 총괄 1건
-    chrome.notifications.create(idBase, {
+    createBrowserNotification(idBase, {
       type: "basic",
       iconUrl: "icon_128.png",
       title,
@@ -4230,7 +4303,7 @@ async function checkLiveStatus(
             // Promise를 사용하여 '종료' 알림이 먼저 생성되도록 보장
             notify(
               () => new Promise((resolve) => {
-                chrome.notifications.create(
+                createBrowserNotification(
                   expectedNotificationId,
                   createLiveOffNotification(channel, inferredCloseTimestamp),
                   () => resolve(),
@@ -4256,7 +4329,7 @@ async function checkLiveStatus(
           notifications.push(createLiveObject(channel, liveContent, isPrime));
           if (!isPaused && !isLivePaused && canNotifyStart) {
             notify(() => {
-              chrome.notifications.create(
+              createBrowserNotification(
                 expectedNotificationId,
                 createLiveNotification(channel, liveContent, isPrime),
               );
@@ -4574,7 +4647,7 @@ async function checkLiveStatus(
         );
         if (!isPaused && !isLiveOffPaused) {
           notify(() => {
-            chrome.notifications.create(
+            createBrowserNotification(
               expectedNotificationId,
               createLiveOffNotification(channelInfo, closeDate),
             );
@@ -4752,7 +4825,7 @@ async function checkPredictionStatus(
               ) {
                 channelResult.newNotifications.push(notificationObject);
                 if (!isPaused && !isPredictionPaused) {
-                  chrome.notifications.create(
+                  createBrowserNotification(
                     notificationObject.id,
                     createPredictionStartNotification(channel, details),
                   );
@@ -4806,7 +4879,7 @@ async function checkPredictionStatus(
                 channelResult.newNotifications.push(notificationObject);
                 if (!isPaused && !isPredictionPaused) {
                   // 취소됨일 경우 메시지를 다르게 줄 수 있음 (여기서는 END 노티 사용)
-                  chrome.notifications.create(
+                  createBrowserNotification(
                     notificationObject.id,
                     createPredictionEndNotification(channel, details),
                   );
@@ -4902,7 +4975,7 @@ async function checkPredictionStatus(
                 ) {
                   channelResult.newNotifications.push(notificationObject);
                   if (!isPaused && !isPredictionPaused) {
-                    chrome.notifications.create(
+                    createBrowserNotification(
                       notificationObject.id,
                       createPredictionEndNotification(channel, details),
                     );
@@ -6429,7 +6502,7 @@ function createCategoryChangeNotification(
   if (dropsCampaignNo) badge += "[드롭스]";
   if (paidPromotion) badge += "[AD]";
 
-  chrome.notifications.create(id, {
+  createBrowserNotification(id, {
     type: "basic",
     iconUrl: channelImageUrl || "icon_128.png",
     title: `🔄 ${channelName}님의 카테고리 변경`,
@@ -6447,7 +6520,7 @@ function createLiveTitleChangeNotification(
 ) {
   const { id, channelName, channelImageUrl } = notificationObject;
 
-  chrome.notifications.create(id, {
+  createBrowserNotification(id, {
     type: "basic",
     iconUrl: channelImageUrl || "icon_128.png",
     title: `🔄 ${channelName}님의 라이브 제목 변경`,
@@ -6507,7 +6580,7 @@ function createCategoryAndLiveTitleChangeNotification(
 
   const messageContent = `${oldMessageContent} → ${newMessageContent}`;
 
-  chrome.notifications.create(id, {
+  createBrowserNotification(id, {
     type: "basic",
     iconUrl: channelImageUrl || "icon_128.png",
     title: `🔄 ${channelName}님의 카테고리&제목 변경`,
@@ -6533,7 +6606,7 @@ function createLiveAdultChangeNotification(
     ? "19세 연령 제한 설정을 했어요"
     : "19세 연령 제한을 해제했어요";
 
-  chrome.notifications.create(id, {
+  createBrowserNotification(id, {
     type: "basic",
     iconUrl: channelImageUrl || "icon_128.png",
     title: title,
@@ -6594,7 +6667,7 @@ function createPartyNotification(notificationObject) {
     message += " 파티가 종료되었습니다.";
   }
 
-  chrome.notifications.create(notificationObject.id, {
+  createBrowserNotification(notificationObject.id, {
     type: "basic",
     iconUrl: channelImageUrl || "icon_128.png",
     title,
@@ -6607,7 +6680,7 @@ function createPartyNotification(notificationObject) {
 function createDonationStartNotification(notificationObject) {
   const { channelName, channelImageUrl, partyName } = notificationObject;
 
-  chrome.notifications.create(notificationObject.id, {
+  createBrowserNotification(notificationObject.id, {
     type: "basic",
     iconUrl: channelImageUrl || "icon_128.png",
     title: `💰 ${channelName}님의 파티 후원 시작!`,
@@ -6620,7 +6693,7 @@ function createDonationStartNotification(notificationObject) {
 function createDonationEndNotification(notificationObject) {
   const { channelName, channelImageUrl, partyName } = notificationObject;
 
-  chrome.notifications.create(notificationObject.id, {
+  createBrowserNotification(notificationObject.id, {
     type: "basic",
     iconUrl: channelImageUrl || "icon_128.png",
     title: `💸 ${channelName}님의 파티 후원 종료!`,
@@ -6642,7 +6715,7 @@ function createLiveWatchPartyNotification(notificationObject, liveInfo) {
     ? `${channelName}님이 [${watchPartyTag}] 같이보기 설정을 했어요`
     : `${channelName}님이 같이보기 설정을 해제했어요`;
 
-  chrome.notifications.create(id, {
+  createBrowserNotification(id, {
     type: "basic",
     iconUrl: channelImageUrl || "icon_128.png",
     title: messageTitle,
@@ -6664,7 +6737,7 @@ function createLiveDropsNotification(notificationObject, liveInfo) {
     ? `${channelName}님이 드롭스 설정을 했어요`
     : `${channelName}님이 드롭스 설정을 해제했어요`;
 
-  chrome.notifications.create(id, {
+  createBrowserNotification(id, {
     type: "basic",
     iconUrl: channelImageUrl || "icon_128.png",
     title: messageTitle,
@@ -6700,7 +6773,7 @@ function createPostNotification(post, channel) {
     });
   }
 
-  chrome.notifications.create(notificationId, {
+  createBrowserNotification(notificationId, {
     type: "basic",
     iconUrl: channelImageUrl || "icon_128.png",
     title: `💬 ${channelName}님의 새 커뮤니티 글`,
@@ -6725,7 +6798,7 @@ function createLoungeNotification(post) {
       ? messageContent.substring(0, 45) + " ..."
       : messageContent;
 
-  chrome.notifications.create(notificationId, {
+  createBrowserNotification(notificationId, {
     type: "basic",
     iconUrl: channelImageUrl || "icon_128.png",
     title: `🧀 ${channelName}님의 새 ${boardName} 글`,
@@ -6752,7 +6825,7 @@ function createVideoNotification(video) {
       ? messageContent.substring(0, 45) + " ..."
       : messageContent;
 
-  chrome.notifications.create(notificationId, {
+  createBrowserNotification(notificationId, {
     type: "basic",
     iconUrl: channel.channelImageUrl || thumbnailImageUrl || "icon_128.png",
     title: title,
@@ -7363,7 +7436,7 @@ function createBannerNotification(banner) {
   if (ad) messageContent += "[광고]";
   messageContent += `${title}\n${subCopy}\n${scheduledDate}`;
 
-  chrome.notifications.create(`banner-${title}-${imageUrl}-${scheduledDate}`, {
+  createBrowserNotification(`banner-${title}-${imageUrl}-${scheduledDate}`, {
     type: "basic",
     iconUrl: imageUrl || "icon_128.png",
     title: `📢 치지직 배너 안내`,
@@ -7404,7 +7477,7 @@ function createBannerObject(banner) {
 }
 
 function createSubscriptionGiftReceivedNotification(notificationObject) {
-  chrome.notifications.create(notificationObject.id, {
+  createBrowserNotification(notificationObject.id, {
     type: "basic",
     iconUrl: notificationObject.channelImageUrl || "icon_128.png",
     title: "🎁 구독권 선물을 받았어요",
@@ -7415,7 +7488,7 @@ function createSubscriptionGiftReceivedNotification(notificationObject) {
 }
 
 function createSubscriptionGiftExpiringNotification(notificationObject) {
-  chrome.notifications.create(notificationObject.id, {
+  createBrowserNotification(notificationObject.id, {
     type: "basic",
     iconUrl: notificationObject.channelImageUrl || "icon_128.png",
     title: "🎁 선물 받은 구독권 만료 안내",
@@ -7794,84 +7867,68 @@ async function handleNotificationClick(
   notificationId,
   { fallbackUrl = "", keepActive = false } = {},
 ) {
-  // checkFollowedChannels가 실행 중이면, 그 함수가 시작 시점의 history 스냅샷을
-  // 마지막에 통째로 다시 쓰면서 여기서 만든 read:true를 덮어쓸 수 있다.
-  // 락이 풀린 뒤 최신 history를 읽어 수정해야 읽음 상태가 보존된다.
-  while (isChecking) {
-    await sleep(250);
-  }
-
-  const data = await chrome.storage.local.get("notificationHistory");
-  const history = data.notificationHistory || [];
-
-  let targetUrl = "";
-  let clickedItemFound = false;
-
-  const updatedHistory = history.map((item) => {
-    if (item.id === notificationId) {
-      clickedItemFound = true;
-      switch (item.type) {
-        case "CATEGORY":
-        case "LIVETITLE":
-        case "CATEGORY/LIVETITLE":
-        case "WATCHPARTY":
-        case "DROPS":
-        case "ADULT":
-        case "LIVE":
-        case "LIVE_OFF":
-        case "DONATION_START":
-        case "DONATION_END":
-        case "PARTY_LEFT":
-        case "PARTY_END":
-        case "LOGPOWER":
-        case "PREDICTION_START":
-        case "PREDICTION_END":
-          targetUrl = `${CHZZK_URL}/live/${item.channelId}`;
-          break;
-        case "SUBSCRIPTION_GIFT_RECEIVED":
-        case "SUBSCRIPTION_GIFT_EXPIRING":
-          targetUrl = `${CHZZK_URL}/${item.channelId}`;
-          break;
-        case "PARTY_START":
-          targetUrl = `${CHZZK_URL}/party-lives/${item.partyNo}`;
-          break;
-        case "POST":
-          targetUrl = `${CHZZK_URL}/${item.channelId}/community/detail/${item.commentId}`;
-          break;
-        case "VIDEO":
-          targetUrl = `${CHZZK_URL}/video/${item.videoNo}`;
-          break;
-        case "LOUNGE":
-          targetUrl = `${item.feedLink}`;
-          break;
-        case "BANNER":
-          targetUrl = `${item.landingUrl}`;
-          break;
-      }
-      return { ...item, read: true };
-    }
-    return item;
-  });
-
-  if (clickedItemFound) {
-    await chrome.storage.local.set({ notificationHistory: updatedHistory });
-    await updateUnreadCountBadge(); // 배지 숫자 즉시 업데이트
-  }
-
-  // 리스트에서 알림을 찾지 못한 경우(트림/동기화 누락 등)에도
-  // 클릭한 쪽에서 전달한 url로 페이지를 열어 "클릭해도 안 열리는" 문제를 방지.
-  if (!targetUrl && fallbackUrl) {
-    targetUrl = fallbackUrl;
-  }
-
-  // OS 알림 버블 클릭 등 url을 못 받은 경우, notificationId 패턴에서 URL 복원.
-  if (!targetUrl) {
-    targetUrl = reconstructUrlFromNotificationId(notificationId);
-  }
-
+  // 1) 탭 열기: isChecking 락과 무관하게 "즉시" 처리한다.
+  //    (락을 기다리면 주기 점검 중 클릭 시 새 창 열림이 지연되는 문제 발생)
+  //    URL은 팝업이 넘겨준 fallbackUrl → id 패턴 복원 순으로 락 없이 결정.
+  let targetUrl = fallbackUrl || reconstructUrlFromNotificationId(notificationId);
   if (targetUrl) {
-    // keepActive=true면 새 탭을 백그라운드로 열어 팝업(또는 현재 탭) 유지.
     chrome.tabs.create({ url: targetUrl, active: !keepActive });
+  }
+
+  // 2) 읽음 표시: 스냅샷 덮어쓰기 경쟁을 피하기 위해 락이 풀린 뒤 최신 history를
+  //    읽어 수정한다. 탭 열기와 분리되어 있어 UX 지연이 없다.
+  await markOneRead(notificationId);
+
+  // 3) 폴백 URL이 없었던 경우(예: 팝업이 url을 못 넘긴 구버전 등)에 한해,
+  //    락 이후 확보된 history에서 URL을 다시 시도해 연다.
+  if (!targetUrl) {
+    const { notificationHistory: history = [] } =
+      await chrome.storage.local.get("notificationHistory");
+    const item = history.find((it) => it.id === notificationId);
+    if (item) {
+      targetUrl = notificationItemToUrl(item);
+      if (targetUrl) {
+        chrome.tabs.create({ url: targetUrl, active: !keepActive });
+      }
+    }
+  }
+}
+
+// 알림 아이템 객체 → 목표 URL (handleNotificationClick과 매핑 일치).
+function notificationItemToUrl(item) {
+  if (!item) return "";
+  switch (item.type) {
+    case "CATEGORY":
+    case "LIVETITLE":
+    case "CATEGORY/LIVETITLE":
+    case "WATCHPARTY":
+    case "DROPS":
+    case "ADULT":
+    case "LIVE":
+    case "LIVE_OFF":
+    case "DONATION_START":
+    case "DONATION_END":
+    case "PARTY_LEFT":
+    case "PARTY_END":
+    case "LOGPOWER":
+    case "PREDICTION_START":
+    case "PREDICTION_END":
+      return `${CHZZK_URL}/live/${item.channelId}`;
+    case "SUBSCRIPTION_GIFT_RECEIVED":
+    case "SUBSCRIPTION_GIFT_EXPIRING":
+      return `${CHZZK_URL}/${item.channelId}`;
+    case "PARTY_START":
+      return `${CHZZK_URL}/party-lives/${item.partyNo}`;
+    case "POST":
+      return `${CHZZK_URL}/${item.channelId}/community/detail/${item.commentId}`;
+    case "VIDEO":
+      return `${CHZZK_URL}/video/${item.videoNo}`;
+    case "LOUNGE":
+      return `${item.feedLink}`;
+    case "BANNER":
+      return `${item.landingUrl}`;
+    default:
+      return "";
   }
 }
 

@@ -208,6 +208,30 @@ async function offAllNotifications() {
       return true; // 비동기 응답을 위해 true를 반환해야 합니다.
     }
 
+    if (request.type === "CHZZK_PAGE_FETCH") {
+      (async () => {
+        try {
+          const res = await fetch(request.url, {
+            method: request.method || "GET",
+            headers: request.headers || undefined,
+            body: request.body,
+            credentials: "include",
+          });
+          const body = await res.text();
+          sendResponse({
+            ok: true,
+            status: res.status,
+            statusText: res.statusText,
+            headers: Array.from(res.headers.entries()),
+            body,
+          });
+        } catch (e) {
+          sendResponse({ ok: false, error: e?.message || String(e) });
+        }
+      })();
+      return true;
+    }
+
     // 팝업으로부터 "모든 알림 끄기" 요청을 받았는지 확인
     if (request.type === "TURN_OFF_ALL_NOTIFICATIONS") {
       (async () => {

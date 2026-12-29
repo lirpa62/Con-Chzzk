@@ -1151,6 +1151,21 @@ versionElement.textContent = `v.${version}`;
 
 document.body.prepend(versionElement);
 
+// Firefox 팝업에서는 직접 요청이 실패할 수 있어 백그라운드를 통해 확인한다.
+async function fetchLoginStatus() {
+  if (isFirefoxBrowser()) {
+    const data = await chrome.runtime.sendMessage({ type: "GET_LOGIN_STATUS" });
+    return { ...data, isLoggedIn: !!data?.isLoggedIn };
+  }
+  const response = await fetch(GET_USER_STATUS_API);
+  const data = await response.json();
+  return {
+    isLoggedIn: data.code === 200 && data.content?.userIdHash,
+    nickname: data.content?.nickname,
+    profileImageUrl: data.content?.profileImageUrl,
+  };
+}
+
 /**
  * 1. 치지직 로그인 상태를 확인하고 UI를 업데이트하는 함수
  */
@@ -1159,7 +1174,9 @@ async function checkLoginStatus() {
   const { cachedLoginStatus } = await chrome.storage.session.get(
     "cachedLoginStatus"
   );
+  let renderedCachedStatus = false;
   if (cachedLoginStatus) {
+    renderedCachedStatus = true;
     updateLoginUI(
       cachedLoginStatus.isLoggedIn,
       cachedLoginStatus.nickname,
@@ -1170,21 +1187,16 @@ async function checkLoginStatus() {
   // --- API를 호출하여 최신 정보로 다시 렌더링  ---
   // 캐시와 실제 상태가 다를 경우를 대비한 최종 동기화
   try {
-    const response = await fetch(GET_USER_STATUS_API);
-    const data = await response.json();
-    const isLoggedIn = data.code === 200 && data.content?.userIdHash;
-    updateLoginUI(
-      isLoggedIn,
-      data.content?.nickname,
-      data.content?.profileImageUrl
-    );
+    const { isLoggedIn, nickname, profileImageUrl } = await fetchLoginStatus();
+    updateLoginUI(isLoggedIn, nickname, profileImageUrl);
 
     if (isLoggedIn) {
       chrome.runtime.sendMessage({ type: "RUN_CHECK_IMMEDIATELY" });
     }
   } catch (error) {
-    // 네트워크 오류 시 로그아웃 상태로 표시
-    updateLoginUI(false);
+    // 네트워크 오류 시 로그아웃 상태로 표시.
+    // Firefox는 CORS 오류일 수 있어 캐시로 그린 화면이 있으면 그대로 둔다.
+    if (!isFirefoxBrowser() || !renderedCachedStatus) updateLoginUI(false);
   }
 
   // 로그인 버튼 이벤트
@@ -1519,6 +1531,10 @@ function getNotificationBrowserInfo() {
     return { name: "Naver Whale", settingsUrl: "whale://settings/content/notifications" };
   }
   return { name: "Google Chrome", settingsUrl: "chrome://settings/content/notifications" };
+}
+
+function isFirefoxBrowser() {
+  return getNotificationBrowserInfo().name === "Firefox";
 }
 
 function setupNotificationChecker() {
@@ -6152,6 +6168,24 @@ async function mountUploadUIOnce(refresh) {
   await renderUploadedList(uploadList, refresh);
 }
 
+// Firefox 알림 API는 무음을 지원하지 않아, OS 알림음은 시스템 설정에서 끄도록 안내한다.
+async function buildOsSoundGuide() {
+  const { os } = await chrome.runtime.getPlatformInfo();
+  const path = {
+    mac: "시스템 설정 > 알림 > Firefox",
+    win: "설정 > 시스템 > 알림 > Firefox",
+  }[os] || "OS의 알림 설정 > Firefox";
+  const guide = document.createElement("p");
+  guide.className = "os-sound-guide";
+  const title = document.createElement("strong");
+  title.textContent = "OS 알림음을 끄려면";
+  const target = document.createElement("strong");
+  target.textContent = path;
+  guide.append(title, document.createElement("br"), target, "에서 소리를 꺼 주세요.",
+    document.createElement("br"), "Firefox의 모든 알림에 적용됩니다.");
+  return guide;
+}
+
 async function initializeSoundSettings() {
   const openBtn = document.getElementById("sound-settings-open");
   const panel = document.getElementById("sound-settings-panel");
@@ -6182,6 +6216,7 @@ async function initializeSoundSettings() {
 
     // 완성된 모든 row를 한 번에 DOM에 추가
     rows.forEach((row) => grid.appendChild(row));
+    if (isFirefoxBrowser()) grid.appendChild(await buildOsSoundGuide());
 
     panel.insertBefore(buildMasterRow(), grid);
 

@@ -1388,9 +1388,13 @@ function showUpdateNotificationBanner() {
 }
 
 // --- 오프스크린 문서 보장
+const supportsOffscreenAudio =
+  !!chrome.offscreen && typeof chrome.offscreen.createDocument === "function";
+
 async function ensureOffscreenDocument() {
+  if (!supportsOffscreenAudio) return false;
   // Chrome 109+ 에서는 hasDocument 지원
-  if (chrome.offscreen.hasDocument) {
+  if (chrome.offscreen?.hasDocument) {
     const has = await chrome.offscreen.hasDocument();
     if (has) return false;
   }
@@ -1401,6 +1405,81 @@ async function ensureOffscreenDocument() {
       "Play a short alert sound when a followed streamer goes live",
   });
   return true; // 문서를 새로 만듦
+}
+
+// Firefox에는 offscreen API가 없는 대신 백그라운드 페이지에서 Audio를 직접 쓸 수 있다.
+let currentBackgroundAudio = null;
+const backgroundObjectUrlCache = new Map();
+
+const IDB_DB_NAME = "zz_sound_uploads";
+const IDB_STORE = "files";
+
+function openUploadDBForBackground() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE, {
+          keyPath: "id",
+          autoIncrement: true,
+        }).createIndex("createdAt", "createdAt", { unique: false });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function getUploadBlobByIdForBackground(id) {
+  const db = await openUploadDBForBackground();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, "readonly");
+    const req = tx.objectStore(IDB_STORE).get(Number(id));
+    req.onsuccess = () => resolve(req.result?.blob || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function getBackgroundAudioUrl(spec) {
+  if (!spec || typeof spec !== "string") {
+    return chrome.runtime.getURL("sounds/notification_1.wav");
+  }
+
+  if (spec.startsWith("idb:")) {
+    const id = spec.slice(4);
+    const cached = backgroundObjectUrlCache.get(id);
+    if (cached) return cached;
+
+    const blob = await getUploadBlobByIdForBackground(id);
+    if (!blob) throw new Error("Uploaded sound not found");
+
+    const url = URL.createObjectURL(blob);
+    backgroundObjectUrlCache.set(id, url);
+    return url;
+  }
+
+  return chrome.runtime.getURL(spec);
+}
+
+function isBackgroundAudioPlaying() {
+  return (
+    !!currentBackgroundAudio &&
+    !currentBackgroundAudio.paused &&
+    !currentBackgroundAudio.ended
+  );
+}
+
+async function playBackgroundAudio(spec, volume, { stopOthers = false } = {}) {
+  if (stopOthers && currentBackgroundAudio) {
+    currentBackgroundAudio.pause();
+    currentBackgroundAudio.currentTime = 0;
+  }
+
+  const audio = new Audio(await getBackgroundAudioUrl(spec));
+  audio.volume = Math.min(1, Math.max(0, Number(volume || 0)));
+  currentBackgroundAudio = audio;
+  await audio.play();
 }
 
 // === per-type 사운드 재생 유틸 ===
@@ -1469,6 +1548,7 @@ async function playSoundFor(kind) {
     const g = await getSoundGlobal();
     if (!g.enabled) return;
 
+    if (isBackgroundAudioPlaying()) return;
     // 확인과 기록 사이에 await가 없어야 동시에 호출돼도 하나만 통과한다.
     const now = Date.now();
     const elapsed = now - lastSoundAt;
@@ -1478,14 +1558,21 @@ async function playSoundFor(kind) {
     const filePath =
       s.file && String(s.file).startsWith("idb:") ? s.file : `sounds/${s.file}`;
 
-    const created = await ensureOffscreenDocument();
-    if (created) await sleep(100); // 오프스크린이 준비될 때까지 잠시 대기
+    const volume = Math.min(2, Math.max(0, Number(s.volume ?? 0.6) * g.volume));
 
-    await chrome.runtime.sendMessage({
-      type: "OFFSCREEN_PLAY",
-      file: filePath,
-      volume: Math.min(2, Math.max(0, Number(s.volume ?? 0.6) * g.volume)),
-    });
+    if (supportsOffscreenAudio) {
+      const created = await ensureOffscreenDocument();
+      if (created) await sleep(100); // 오프스크린이 준비될 때까지 잠시 대기
+
+      await chrome.runtime.sendMessage({
+        type: "OFFSCREEN_PLAY",
+        file: filePath,
+        volume,
+      });
+      return;
+    }
+
+    await playBackgroundAudio(filePath, volume);
   } catch (e) {
     // 재생하지 못했다면 다음 알림 소리까지 막지 않는다.
     if (claimedAt && lastSoundAt === claimedAt) lastSoundAt = 0;
@@ -1891,6 +1978,91 @@ const shouldRetryError = (err) => {
   return false;
 };
 
+// Firefox에서는 백그라운드 요청에 로그인 쿠키가 빠질 수 있어, 열려 있는 치지직 탭을 통해 다시 요청한다.
+function canFetchViaChzzkPage(url, options = {}) {
+  if (!isFirefoxRuntime()) return false;
+  if (options.credentials === "omit") return false;
+  const method = String(options.method || "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD") return false;
+
+  try {
+    const u = new URL(String(url));
+    return (
+      u.origin === "https://api.chzzk.naver.com" ||
+      u.origin === "https://apis.naver.com" ||
+      u.origin === "https://comm-api.game.naver.com"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function normalizeHeadersForMessage(headers) {
+  if (!headers) return undefined;
+  if (headers instanceof Headers) return Object.fromEntries(headers.entries());
+  if (Array.isArray(headers)) return Object.fromEntries(headers);
+  return headers;
+}
+
+function queryChzzkTabs() {
+  return new Promise((resolve) => {
+    chrome.tabs.query({ url: "https://chzzk.naver.com/*" }, (tabs) => {
+      if (chrome.runtime.lastError) {
+        resolve([]);
+        return;
+      }
+      resolve(tabs || []);
+    });
+  });
+}
+
+function sendMessageToTab(tabId, message) {
+  return new Promise((resolve, reject) => {
+    chrome.tabs.sendMessage(tabId, message, (response) => {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+        return;
+      }
+      resolve(response);
+    });
+  });
+}
+
+async function fetchViaChzzkPage(url, options = {}) {
+  if (!canFetchViaChzzkPage(url, options)) {
+    throw new Error("CHZZK_PAGE_FETCH_UNSUPPORTED");
+  }
+
+  const tabs = await queryChzzkTabs();
+  let lastError = null;
+  for (const tab of tabs) {
+    if (!tab?.id) continue;
+    try {
+      const response = await sendMessageToTab(tab.id, {
+        type: "CHZZK_PAGE_FETCH",
+        url: String(url),
+        method: options.method || "GET",
+        headers: normalizeHeadersForMessage(options.headers),
+        body: typeof options.body === "string" ? options.body : undefined,
+      });
+
+      if (!response?.ok) {
+        throw new Error(response?.error || "CHZZK_PAGE_FETCH_FAILED");
+      }
+
+      return new Response(response.body || "", {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers || undefined,
+      });
+    } catch (e) {
+      lastError = e;
+    }
+  }
+
+  throw lastError || new Error("No chzzk tab available for page fetch");
+}
+
 /**
  * 견고한 fetch 재시도 래퍼
  *
@@ -1959,10 +2131,18 @@ async function fetchWithRetry(
         throw new TypeError("Network is offline");
       }
 
-      const res = await fetch(url, {
+      let res = await fetch(url, {
+        ...(isFirefoxRuntime() ? { credentials: "include" } : {}),
         ...options,
         signal: controller.signal,
       });
+
+      if (
+        (res.status === 401 || res.status === 403) &&
+        canFetchViaChzzkPage(url, options)
+      ) {
+        res = await fetchViaChzzkPage(url, options);
+      }
 
       if (!res.ok) {
         // 재시도 대상인지 판정
@@ -1988,6 +2168,15 @@ async function fetchWithRetry(
       // 성공
       return res;
     } catch (err) {
+      if (canFetchViaChzzkPage(url, options)) {
+        try {
+          const res = await fetchViaChzzkPage(url, options);
+          if (res.ok) return res;
+        } catch (pageFetchError) {
+          lastError = pageFetchError;
+        }
+      }
+
       if (attempt < retries && shouldRetryError(err)) {
         const wait = calculateWait(attempt);
         onRetry?.(attempt + 1, wait, err);
@@ -8123,6 +8312,45 @@ async function aggregateLogPowerBetweenFromLedger(start, end) {
   return { total: aggTotal, count: aggCount, channels, typeCountsAll };
 }
 
+async function getLoginStatusForPopup() {
+  const { cachedLoginStatus = null } = await chrome.storage.session.get(
+    "cachedLoginStatus",
+  );
+
+  try {
+    const userStatusRes = await fetchWithRetry(GET_USER_STATUS_API, {
+      credentials: "include",
+    });
+    const userStatus = await userStatusRes.json();
+    const isLoggedIn = userStatus.code === 200 && userStatus.content?.userIdHash;
+    const nextStatus = isLoggedIn
+      ? {
+          isLoggedIn: true,
+          nickname: userStatus.content?.nickname,
+          profileImageUrl: userStatus.content?.profileImageUrl,
+        }
+      : { isLoggedIn: false };
+
+    await chrome.storage.session.set({ cachedLoginStatus: nextStatus });
+    return { ok: true, ...nextStatus };
+  } catch (error) {
+    if (cachedLoginStatus) {
+      return {
+        ok: false,
+        stale: true,
+        ...cachedLoginStatus,
+        error: String(error?.message || error),
+      };
+    }
+
+    return {
+      ok: false,
+      isLoggedIn: false,
+      error: String(error?.message || error),
+    };
+  }
+}
+
 // --- 알림 클릭 이벤트 핸들러 ---
 chrome.notifications.onClicked.addListener((notificationId) => {
   handleNotificationClick(notificationId);
@@ -8242,6 +8470,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     updateUnreadCountBadge();
   }
 
+  if (request.type === "GET_LOGIN_STATUS") {
+    (async () => {
+      sendResponse(await getLoginStatusForPopup());
+    })();
+    return true;
+  }
+
   if (request.type === "MARK_ALL_READ") {
     (async () => {
       while (isChecking) {
@@ -8314,18 +8549,24 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
           return;
         }
 
-        const created = await ensureOffscreenDocument();
-        if (created) await sleep(100);
-
         const vol = Math.min(
           2,
           Math.max(0, Number(request.volume || 0) * g.volume),
         );
-        await chrome.runtime.sendMessage({
-          type: "OFFSCREEN_PREVIEW",
-          file: resolvePath(request.file),
-          volume: vol,
-        });
+        if (supportsOffscreenAudio) {
+          const created = await ensureOffscreenDocument();
+          if (created) await sleep(100);
+
+          await chrome.runtime.sendMessage({
+            type: "OFFSCREEN_PREVIEW",
+            file: resolvePath(request.file),
+            volume: vol,
+          });
+        } else {
+          await playBackgroundAudio(resolvePath(request.file), vol, {
+            stopOthers: true,
+          });
+        }
         sendResponse({ ok: true });
       } catch (e) {
         sendResponse({ ok: false, error: String(e) });

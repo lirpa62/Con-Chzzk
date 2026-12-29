@@ -12,7 +12,7 @@ const NEW_START = new Date(NOW + 1000).toISOString();
 const idFor = (start) => `live-test-channel-${start}`;
 
 // 실제 점검/라이브 처리/읽음 함수를 실행하고 Chrome과 외부 API만 대체한다.
-function harness(initial = {}) {
+function harness(initial = {}, chromeApi = {}) {
   const store = structuredClone(initial);
   const session = { cachedLoginStatus: { isLoggedIn: true } };
   const emitted = [];
@@ -53,7 +53,7 @@ function harness(initial = {}) {
   };
   const ctx = vm.createContext({
     console: { log() {}, warn() {}, error(...args) { errors.push(args); } },
-    navigator: { onLine: true }, Date: TestDate, URL, AbortController, setTimeout, clearTimeout, structuredClone,
+    navigator: { onLine: true }, Date: TestDate, URL, AbortController, performance, Response, Headers, setTimeout, clearTimeout, structuredClone,
     chrome: {
       storage: { local: storage(store), session: storage(session), onChanged: event },
       notifications: {
@@ -71,6 +71,7 @@ function harness(initial = {}) {
       },
       windows: { onRemoved: event },
       action: { setIcon() {}, setBadgeText() {}, setBadgeBackgroundColor() {} },
+      ...chromeApi,
     },
     testFollowing: following, testDetail: detail,
     testParty: async () => {
@@ -81,7 +82,7 @@ function harness(initial = {}) {
   vm.runInContext(source, ctx);
   vm.runInContext(`
     realCheckers = {checkCommunityPosts, checkUploadedVideos, checkPartyStatus, checkPredictionStatus,
-      checkLoungePosts, checkBanners, checkSubscriptionGiftNotifications, getSoundGlobal, playSoundFor};
+      checkLoungePosts, checkBanners, checkSubscriptionGiftNotifications, getSoundGlobal, playSoundFor, fetchWithRetry};
     fetchWithRetry = async (url) => {
       if (url.includes('/live-status')) {
         return {ok:true, json:async () => ({content:{status:'CLOSE',closeDate:new Date().toISOString()}})};
@@ -1051,4 +1052,57 @@ test("offscreen playback skips alerts while a sound is playing but previews stil
   audios[1].ended = true;
   await send("OFFSCREEN_PLAY", "second.wav");
   assert.deepEqual(played, ["long.mp3", "preview.wav", "second.wav"]);
+});
+
+test("Firefox skips alerts while a long sound is still playing", async () => {
+  const h = harness({ soundGlobal: { enabled: true, volume: 1 } });
+  const played = useSoundRecorder(h);
+  await h.run("realCheckers.playSoundFor('prediction')");
+  h.controls.now += 5000;
+  await h.run("realCheckers.playSoundFor('live')");
+  assert.deepEqual(played(), ["sounds/notification_16.mp3"]);
+  h.run("finishAudios()");
+  await h.run("realCheckers.playSoundFor('live')");
+  assert.deepEqual(played(), ["sounds/notification_16.mp3", "sounds/notification_1.wav"]);
+});
+
+test("Chrome plays alert sounds through the offscreen document", async () => {
+  const messages = [];
+  const h = harness({ soundGlobal: { enabled: true, volume: 1 } }, {
+    offscreen: { hasDocument: async () => true, createDocument: async () => {} },
+  });
+  useSoundRecorder(h);
+  h.run("chrome.runtime.sendMessage = async (m) => { testMessages.push(m.type); }; testMessages = [];");
+  await h.run("realCheckers.playSoundFor('live')");
+  messages.push(...h.run("testMessages"));
+  assert.deepEqual(messages, ["OFFSCREEN_PLAY"]);
+  assert.equal(h.run("testAudios.length"), 0);
+});
+
+// 백그라운드 요청은 401, 치지직 탭을 통한 요청은 200으로 응답하게 한다.
+function useUnauthorizedFetch(h, origin) {
+  h.run(`
+    chrome.runtime.getURL = (p = '') => '${origin}://test-id/' + p;
+    testFetchOptions = []; testTabFetches = 0;
+    fetch = async (url, options) => { testFetchOptions.push(options); return new Response('', { status: 401 }); };
+    chrome.tabs = {
+      query: (q, cb) => cb([{ id: 1 }]),
+      sendMessage: (id, message, cb) => { testTabFetches++; cb({ ok: true, status: 200, statusText: 'OK', body: '{"code":200}' }); },
+    };
+  `);
+  return h.run("realCheckers.fetchWithRetry('https://api.chzzk.naver.com/service/v1/test')");
+}
+
+test("Firefox retries unauthorized requests through an open CHZZK tab", async () => {
+  const h = harness();
+  const res = await useUnauthorizedFetch(h, "moz-extension");
+  assert.equal((await res.json()).code, 200);
+  assert.equal(h.run("testFetchOptions[0].credentials"), "include");
+});
+
+test("Chrome never routes requests through CHZZK tabs", async () => {
+  const h = harness();
+  await assert.rejects(useUnauthorizedFetch(h, "chrome-extension"));
+  assert.equal(h.run("testTabFetches"), 0);
+  assert.equal(h.run("'credentials' in testFetchOptions[0]"), false);
 });

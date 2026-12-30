@@ -2818,6 +2818,12 @@ body.folded-view #toggle-fold-btn .icon-unfold {
 [data-type*="VIDEO"] .notification-message img.thumbnail-hidden-placeholder {
   background: url(../hide_thumbnail.svg) #f5f5f5 no-repeat center / auto 15%;
 }
+:root[data-theme="dark"]
+  [data-type*="VIDEO"]
+  .notification-message
+  img.thumbnail-hidden-placeholder {
+  background-color: #3f495c;
+}
 
 #version-display {
   color: var(--popup-soft-muted);
@@ -3039,14 +3045,6 @@ body.folded-view #toggle-fold-btn .icon-unfold {
 
 :root[data-theme="dark"] #test-btn:hover {
   background-color: #3a4557;
-}
-
-:root[data-theme="dark"] #toggle-fold-btn svg path[fill="black"] {
-  fill: #dbe4f0;
-}
-
-:root[data-theme="dark"] #toggle-fold-btn:hover svg path[fill="black"] {
-  fill: #ffffff;
 }
 
 :root[data-theme="dark"] .mark-btn-wrapper button {

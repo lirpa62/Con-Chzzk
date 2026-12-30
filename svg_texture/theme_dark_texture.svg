@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="moon" x1="12" y1="10" x2="50" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF7B2"/>
+      <stop offset="52%" stop-color="#FFD447"/>
+      <stop offset="100%" stop-color="#E5900B"/>
+    </linearGradient>
+    <mask id="crescent">
+      <rect width="64" height="64" fill="#FFFFFF"/>
+      <circle cx="43.5" cy="21" r="19.5" fill="#000000"/>
+    </mask>
+  </defs>
+  <!-- Smooth plump crescent moon -->
+  <g mask="url(#crescent)">
+    <circle cx="31" cy="33" r="23.5" fill="url(#moon)"/>
+    <!-- Soft highlight arc & craters -->
+    <circle cx="20" cy="36" r="4.2" fill="#E6950A" fill-opacity="0.35"/>
+    <circle cx="29" cy="47.5" r="2.8" fill="#E6950A" fill-opacity="0.35"/>
+    <circle cx="20.5" cy="24" r="2.2" fill="#FFFFFF" fill-opacity="0.45"/>
+  </g>
+  <!-- Two twinkling 4-point sparkles -->
+  <path d="M44 11l1.8 4.2L50 17l-4.2 1.8L44 23l-1.8-4.2L38 17l4.2-1.8L44 11Z" fill="#FFF7B2"/>
+  <path d="M53 23l1.1 2.7 2.7 1.1-2.7 1.1L53 30.6l-1.1-2.7-2.7-1.1 2.7-1.1L53 23Z" fill="#93C5FD"/>
+</svg>

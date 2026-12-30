@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="zBig" x1="30" y1="8" x2="54" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="55%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <linearGradient id="zMid" x1="16" y1="26" x2="36" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="zSm" x1="8" y1="42" x2="22" y2="57" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#BAE6FD"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+  </defs>
+  <path d="M31 11h22a3.5 3.5 0 0 1 2.7 5.7L41.8 33H53a3.5 3.5 0 1 1 0 7H31a3.5 3.5 0 0 1-2.7-5.7L42.2 18H31a3.5 3.5 0 1 1 0-7Z" fill="url(#zBig)" stroke="#DBEAFE" stroke-width="1.2" stroke-linejoin="round"/>
+  <path d="M18 29h16a3 3 0 0 1 2.3 4.9L26.8 45H34a3 3 0 1 1 0 6H18a3 3 0 0 1-2.3-4.9L25.2 35H18a3 3 0 1 1 0-6Z" fill="url(#zMid)" stroke="#E0F2FE" stroke-width="1.1" stroke-linejoin="round"/>
+  <path d="M9 44h11a2.4 2.4 0 0 1 1.8 3.9L15.4 55H20a2.4 2.4 0 1 1 0 4.8H9a2.4 2.4 0 0 1-1.8-3.9L13.6 48.8H9A2.4 2.4 0 1 1 9 44Z" fill="url(#zSm)" stroke="#E0F2FE" stroke-width="1" stroke-linejoin="round"/>
+</svg>

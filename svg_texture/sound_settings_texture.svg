@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="spkCone" x1="12" y1="12" x2="48" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9BE0FF"/>
+      <stop offset="55%" stop-color="#52A8FF"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="spkBack" x1="34" y1="30" x2="56" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#64748B"/><stop offset="100%" stop-color="#273142"/>
+    </linearGradient>
+  </defs>
+  <!-- Rotate entire symmetrical speaker cleanly by -45deg (faces upper-left like original) -->
+  <g transform="rotate(-45 32 32)">
+    <!-- Rear magnet cylinder -->
+    <rect x="20" y="38" width="24" height="17" rx="8" fill="url(#spkBack)"/>
+    <!-- Symmetrical flared speaker cone -->
+    <path d="M11 23h42L43 44H21L11 23Z" fill="url(#spkCone)"/>
+    <!-- Front cone rim & inner dish -->
+    <ellipse cx="32" cy="22" rx="22" ry="12" fill="#68BAFF" stroke="#BAE6FD" stroke-width="2.6"/>
+    <ellipse cx="32" cy="23.2" rx="16.5" ry="8.5" fill="#3B82F6"/>
+    <!-- Center dust dome -->
+    <ellipse cx="32" cy="25.5" rx="7.2" ry="5.5" fill="url(#spkBack)"/>
+    <ellipse cx="29.8" cy="23.8" rx="2.4" ry="1.4" fill="#CBD5E1" fill-opacity="0.55"/>
+  </g>
+</svg>

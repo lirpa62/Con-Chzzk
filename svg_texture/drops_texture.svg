@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="c1" x1="8" y1="8" x2="22" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFE066"/><stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="c2" x1="18" y1="6" x2="32" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF758F"/><stop offset="100%" stop-color="#E11D48"/>
+    </linearGradient>
+    <linearGradient id="c3" x1="32" y1="6" x2="46" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5EEAD4"/><stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="c4" x1="42" y1="8" x2="56" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC"/><stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="crate" x1="22" y1="40" x2="42" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34F5A2"/><stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+  <!-- Ropes -->
+  <path d="M12 28L25 43M25 27L29 42M39 27L35 42M52 28L39 43" stroke="#94A3B8" stroke-width="2.4" stroke-linecap="round"/>
+  <!-- Canopy panels -->
+  <path d="M8 29C8 16 18 7 32 7c-7 0-12 9-12 22H8Z" fill="url(#c1)"/>
+  <path d="M20 29c0-13 5-22 12-22v22H20Z" fill="url(#c2)"/>
+  <path d="M32 29V7c7 0 12 9 12 22H32Z" fill="url(#c3)"/>
+  <path d="M44 29c0-13-5-22-12-22 14 0 24 9 24 22H44Z" fill="url(#c4)"/>
+  <!-- Loot crate -->
+  <rect x="22" y="41" width="20" height="17" rx="4.5" fill="url(#crate)"/>
+  <rect x="29.5" y="41" width="5" height="17" fill="#FFE066"/>
+  <rect x="22" y="47.5" width="20" height="4.5" fill="#FFE066"/>
+  <circle cx="32" cy="49.7" r="3" fill="#FFFBEB"/>
+</svg>

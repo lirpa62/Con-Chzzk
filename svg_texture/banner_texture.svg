@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="mega" x1="12" y1="16" x2="46" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF7A85"/>
+      <stop offset="52%" stop-color="#EF2E42"/>
+      <stop offset="100%" stop-color="#B51426"/>
+    </linearGradient>
+    <linearGradient id="megaIn" x1="34" y1="10" x2="54" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B91C2C"/>
+      <stop offset="100%" stop-color="#7A0E1B"/>
+    </linearGradient>
+  </defs>
+  <!-- Grip handle -->
+  <rect x="19" y="38" width="8.8" height="17.5" rx="4.4" transform="rotate(-24 19 38)" fill="url(#mega)"/>
+  <!-- Tail cap -->
+  <circle cx="14.5" cy="36.5" r="6.8" fill="#CF1F32"/>
+  <!-- Seamless horn body connecting tail to mouth ellipse -->
+  <path d="M12.5 30.8L37 9.8l14.6 32.8-31.2 1.2c-4.5.2-8.4-3-9-7.4-.3-2.2.2-4.1 1.1-5.6Z" fill="url(#mega)"/>
+  <!-- Glossy top ridge highlight -->
+  <path d="M17 30.5L35 15.5" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="2.6" stroke-linecap="round"/>
+  <!-- Mouth ellipse & white acoustic dome -->
+  <ellipse cx="44.3" cy="26.2" rx="7.8" ry="18" transform="rotate(-24 44.3 26.2)" fill="url(#megaIn)" stroke="#FF99A2" stroke-width="2.6"/>
+  <circle cx="41.5" cy="27.4" r="4.8" fill="#F8FAFC"/>
+</svg>

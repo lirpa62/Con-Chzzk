@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <radialGradient id="sunCore" cx="36%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FFF7AD"/>
+      <stop offset="55%" stop-color="#FFD43B"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </radialGradient>
+    <linearGradient id="sunRay" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFB72B"/>
+      <stop offset="100%" stop-color="#F97316"/>
+    </linearGradient>
+  </defs>
+  <!-- 8 plump rounded sun rays -->
+  <g fill="url(#sunRay)">
+    <rect x="28.5" y="5" width="7" height="10.5" rx="3.5"/>
+    <rect x="28.5" y="48.5" width="7" height="10.5" rx="3.5"/>
+    <rect x="5" y="28.5" width="10.5" height="7" rx="3.5"/>
+    <rect x="48.5" y="28.5" width="10.5" height="7" rx="3.5"/>
+    <rect x="28.5" y="5" width="7" height="10.5" rx="3.5" transform="rotate(45 32 32)"/>
+    <rect x="28.5" y="48.5" width="7" height="10.5" rx="3.5" transform="rotate(45 32 32)"/>
+    <rect x="5" y="28.5" width="10.5" height="7" rx="3.5" transform="rotate(45 32 32)"/>
+    <rect x="48.5" y="28.5" width="10.5" height="7" rx="3.5" transform="rotate(45 32 32)"/>
+  </g>
+  <!-- Glossy solar orb -->
+  <circle cx="32" cy="32" r="15.5" fill="url(#sunCore)"/>
+  <ellipse cx="27" cy="25.5" rx="6" ry="3.6" transform="rotate(-26 27 25.5)" fill="#FFFFFF" fill-opacity="0.5"/>
+</svg>

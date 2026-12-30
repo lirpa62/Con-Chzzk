@@ -321,10 +321,6 @@ svg {
   }
 }
 
-#settings-btn > svg > g {
-  transform: translate(60px, 65px);
-}
-
 #settings-wrapper h1,
 #logpower-settings-wrapper h1 {
   margin-top: -10px;
@@ -1367,10 +1363,6 @@ input:checked + .slider:before {
 
 #display-limit-settings-btn > svg:hover {
   animation: rotate360 0.7s ease-in-out;
-}
-
-#display-limit-settings-btn > svg > g {
-  transform: translate(60px, 65px);
 }
 
 .display-limit-settings {
@@ -2820,11 +2812,11 @@ body.folded-view #toggle-fold-btn .icon-unfold {
 }
 
 #video-thumbnail-toggle-btn.active svg {
-  fill-opacity: 0.3;
+  opacity: 0.3;
 }
 /* 썸네일 숨김 처리 시 placeholder 스타일 */
 [data-type*="VIDEO"] .notification-message img.thumbnail-hidden-placeholder {
-  background: url(../hide_thumbnail.png) #f5f5f5 no-repeat center / auto 15%;
+  background: url(../hide_thumbnail.svg) #f5f5f5 no-repeat center / auto 15%;
 }
 
 #version-display {

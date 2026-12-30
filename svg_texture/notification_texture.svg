@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bell" x1="16" y1="10" x2="48" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF08A"/>
+      <stop offset="50%" stop-color="#FFC125"/>
+      <stop offset="100%" stop-color="#E07B00"/>
+    </linearGradient>
+    <radialGradient id="clapper" cx="40%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FFA94D"/><stop offset="100%" stop-color="#C2410C"/>
+    </radialGradient>
+  </defs>
+  <!-- Clapper -->
+  <circle cx="32" cy="51.5" r="6.5" fill="url(#clapper)"/>
+  <!-- Top finial -->
+  <circle cx="32" cy="11" r="4.2" fill="#F59E0B"/>
+  <!-- Bell dome -->
+  <path d="M32 13c-10.5 0-17 7.8-17 19.2 0 6.5-2.6 10.6-5.2 13.3-1.4 1.5-.4 4 1.7 4h41c2.1 0 3.1-2.5 1.7-4-2.6-2.7-5.2-6.8-5.2-13.3C49 20.8 42.5 13 32 13Z" fill="url(#bell)"/>
+  <!-- Soft highlight -->
+  <path d="M22 25c1-4.8 4-7.8 8-8.6" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="3.2" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="box" x1="12" y1="26" x2="52" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFE46B"/><stop offset="100%" stop-color="#E8930C"/>
+    </linearGradient>
+    <linearGradient id="lid" x1="10" y1="18" x2="54" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF099"/><stop offset="100%" stop-color="#F5A623"/>
+    </linearGradient>
+    <linearGradient id="rib" x1="20" y1="8" x2="44" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF6B7F"/><stop offset="100%" stop-color="#D91E36"/>
+    </linearGradient>
+  </defs>
+  <!-- Bow loops -->
+  <path d="M31.5 21C25 11 14 10 14 17.5c0 4.5 5.5 6 17.5 3.5Z" fill="url(#rib)"/>
+  <path d="M32.5 21C39 11 50 10 50 17.5c0 4.5-5.5 6-17.5 3.5Z" fill="url(#rib)"/>
+  <!-- Box base -->
+  <rect x="12" y="29" width="40" height="28" rx="5.5" fill="url(#box)"/>
+  <!-- Box lid -->
+  <rect x="9" y="19.5" width="46" height="12" rx="4" fill="url(#lid)"/>
+  <!-- Vertical & horizontal ribbon -->
+  <rect x="27.5" y="19.5" width="9" height="37.5" rx="1.5" fill="url(#rib)"/>
+  <circle cx="32" cy="20" r="4.8" fill="#FF4D66"/>
+</svg>

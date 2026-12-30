@@ -74,378 +74,52 @@ const allSVG = `<svg width="15" height="15" viewBox="0 0 355 218" fill="none" xm
                 <image id="image0_13_54" width="500" height="500" preserveAspectRatio="none" xlink:href="../svg_texture/all_texture.png"/>
               </defs>
             </svg>`;
-const liveOnSVG = `<svg width="15" height="15" viewBox="0 0 359 359" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-              <rect width="359" height="359" fill="url(#pattern0_11_51)"></rect>
-              <defs>
-                <pattern id="pattern0_11_51" patternContentUnits="objectBoundingBox" width="1" height="1">
-                  <use xlink:href="#image0_11_51" transform="translate(-0.192505 -0.198621) scale(0.00278552)"></use>
-                </pattern>
-                <image id="image0_11_51" width="500" height="500" preserveAspectRatio="none" xlink:href="../svg_texture/live_on_texture.png" />
-              </defs>
-            </svg>`;
-const liveOffSVG = `<svg width="15" height="15" viewBox="0 0 800 800" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-              <g clip-path="url(#clip0_15_89)">
-                <rect x="-32" y="15" width="863" height="770" fill="url(#pattern0_15_89)"></rect>
-              </g>
-              <defs>
-                <pattern id="pattern0_15_89" patternContentUnits="objectBoundingBox" width="1" height="1">
-                  <use xlink:href="#image0_15_89" transform="matrix(0.00100618 0 0 0.00112755 -1.60626 0.0503178)"></use>
-                </pattern>
-                <clipPath id="clip0_15_89">
-                  <rect width="800" height="800" fill="white"></rect>
-                </clipPath>
-                <image id="image0_15_89" width="3072" height="2048" preserveAspectRatio="none" xlink:href="../svg_texture/live_off_texture.png" />
-              </defs>
-            </svg>`;
-const liveChangeSVG = `<svg width="15" height="15" viewBox="0 0 1500 1500" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-              <rect width="1500" height="1500" fill="url(#pattern0_2_69)"></rect>
-              <defs>
-                <pattern id="pattern0_2_69" patternContentUnits="objectBoundingBox" width="1" height="1">
-                  <use xlink:href="#image0_2_69" transform="scale(0.000666667)"></use>
-                </pattern>
-                <image id="image0_2_69" width="1500" height="1500" preserveAspectRatio="none" xlink:href="../svg_texture/live_change_texture.png"/>
-              </defs>
-            </svg>`;
-const watchPartySVG = `<svg width="15" height="15" viewBox="0 0 800 800" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-              <rect x="19" y="15" width="781" height="770" fill="url(#pattern0_17_264)"></rect>
-              <defs>
-                <pattern id="pattern0_17_264" patternContentUnits="objectBoundingBox" width="1" height="1">
-                  <use xlink:href="#image0_17_264" transform="matrix(0.00102376 0 0 0.00103824 -0.321363 -0.0371193)"></use>
-                </pattern>
-                <image id="image0_17_264" width="3072" height="2048" preserveAspectRatio="none" xlink:href="../svg_texture/watch_party_texture.png"/>
-              </defs>
-            </svg>`;
-const dropsSVG = `<svg width="15" height="15" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-              <g clip-path="url(#clip0_16_232)">
-                <rect x="0.162323" width="32" height="32" fill="url(#pattern0_16_232)"></rect>
-              </g>
-              <defs>
-                <pattern id="pattern0_16_232" patternContentUnits="objectBoundingBox" width="1" height="1">
-                  <use xlink:href="#image0_16_232" transform="scale(0.000976562)"></use>
-                </pattern>
-                <clipPath id="clip0_16_232">
-                  <rect width="32" height="32" fill="white"></rect>
-                </clipPath>
-                <image id="image0_16_232" width="1024" height="1024" preserveAspectRatio="none" xlink:href="../svg_texture/drops_texture.png"/>
-              </defs>
-            </svg>`;
-const partyStartSVG = `<svg width="15" height="15" viewBox="0 0 800 800" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-              <g clip-path="url(#clip0_15_113)">
-                <rect x="-11" y="15" width="821" height="770" fill="url(#pattern0_15_113)"></rect>
-              </g>
-              <defs>
-                <pattern id="pattern0_15_113" patternContentUnits="objectBoundingBox" width="1" height="1">
-                  <use xlink:href="#image0_15_113" transform="matrix(0.00089898 0 0 0.000958388 -0.202515 -0.0250543)"></use>
-                </pattern>
-                <clipPath id="clip0_15_113">
-                  <rect width="800" height="800" fill="white"></rect>
-                </clipPath>
-                <image id="image0_15_113" width="3072" height="2048" preserveAspectRatio="none" xlink:href="../svg_texture/party_start_texture.png"/>
-              </defs>
-            </svg>`;
-const partyEndSVG = `<svg width="15" height="15" viewBox="0 0 800 800" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-              <rect x="19" y="15" width="781" height="770" fill="url(#pattern0_15_107)"></rect>
-              <defs>
-                <pattern id="pattern0_15_107" patternContentUnits="objectBoundingBox" width="1" height="1">
-                  <use xlink:href="#image0_15_107" transform="matrix(0.000703309 0 0 0.000713357 -0.232243 0.0210555)"></use>
-                </pattern>
-                <image id="image0_15_107" width="4096" height="2838" preserveAspectRatio="none" xlink:href="../svg_texture/party_end_texture.png"/>
-              </defs>
-            </svg>`;
-const partyLiveHostSVG = `<svg width="10" height="10" viewBox="0 0 800 800" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" style="
-                  vertical-align: text-bottom;
-              ">
-                <rect x="19" y="15" width="781" height="770" fill="url(#pattern0_21_63_live)"></rect>
-                <defs>
-                  <pattern id="pattern0_21_63_live" patternContentUnits="objectBoundingBox" width="1" height="1">
-                    <use xlink:href="#image0_21_63_live" transform="matrix(0.00101732 0 0 0.00103171 -0.277727 0.00458562)"></use>
-                  </pattern>
-                  <image id="image0_21_63_live" width="3072" height="2048" preserveAspectRatio="none" xlink:href="../svg_texture/party_host_texture.png"></image>
-                </defs>
-              </svg>`;
-const partyHostSVG = `<svg width="10" height="10" viewBox="0 0 800 800" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" style="
-                  vertical-align: text-bottom;
-              ">
-                <rect x="19" y="15" width="781" height="770" fill="url(#pattern0_21_63)"></rect>
-                <defs>
-                  <pattern id="pattern0_21_63" patternContentUnits="objectBoundingBox" width="1" height="1">
-                    <use xlink:href="#image0_21_63" transform="matrix(0.00101732 0 0 0.00103171 -0.277727 0.00458562)"></use>
-                  </pattern>
-                  <image id="image0_21_63" width="3072" height="2048" preserveAspectRatio="none" xlink:href="../svg_texture/party_host_texture.png"></image>
-                </defs>
-              </svg>`;
-const partyDonationStartSVG = `<svg width="15" height="15" viewBox="0 0 800 800" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-              <rect x="19" y="15" width="781" height="770" fill="url(#pattern0_15_95)"></rect>
-              <defs>
-                <pattern id="pattern0_15_95" patternContentUnits="objectBoundingBox" width="1" height="1">
-                  <use xlink:href="#image0_15_95" transform="matrix(0.000953885 0 0 0.000967375 -0.239418 -0.96682)"></use>
-                </pattern>
-                <image id="image0_15_95" width="3072" height="2048" preserveAspectRatio="none" xlink:href="../svg_texture/party_donation_start_texture.png"/>
-              </defs>
-            </svg>`;
-const partyDonationEndSVG = `<svg width="15" height="15" viewBox="0 0 800 800" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-              <g clip-path="url(#clip0_15_92)">
-                <rect x="-30" y="15" width="859" height="770" fill="url(#pattern0_15_92)"></rect>
-              </g>
-              <defs>
-                <pattern id="pattern0_15_92" patternContentUnits="objectBoundingBox" width="1" height="1">
-                  <use xlink:href="#image0_15_92" transform="matrix(0.000749277 0 0 0.000835765 -1.21256 0.0717412)"></use>
-                </pattern>
-                <clipPath id="clip0_15_92">
-                  <rect width="800" height="800" fill="white"></rect>
-                </clipPath>
-                <image id="image0_15_92" width="3072" height="2048" preserveAspectRatio="none" xlink:href="../svg_texture/party_donation_end_texture.png"/>
-              </defs>
-            </svg>`;
-const restrictOnSVG = `<svg width="15" height="15" viewBox="0 0 394 394" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-              <rect width="394" height="394" fill="url(#pattern0_12_52)"></rect>
-              <defs>
-                <pattern id="pattern0_12_52" patternContentUnits="objectBoundingBox" width="1" height="1">
-                  <use xlink:href="#image0_12_52" transform="translate(-0.135347 -0.137885) scale(0.00253807)"></use>
-                </pattern>
-                <image id="image0_12_52" width="500" height="500" preserveAspectRatio="none" xlink:href="../svg_texture/restrict_on_texture.png"/>
-              </defs>
-            </svg>`;
-const restrictOffSVG = `<svg width="15" height="15" viewBox="0 0 1200 1200" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-<rect width="1200" height="1200" fill="url(#pattern0_8_45)"/>
-<defs>
-<pattern id="pattern0_8_45" patternContentUnits="objectBoundingBox" width="1" height="1">
-<use xlink:href="#image0_8_45" transform="scale(0.000833333)"/>
-</pattern>
-<image id="image0_8_45" width="1200" height="1200" preserveAspectRatio="none" xlink:href="../svg_texture/restrict_off_texture.png"/>
-</defs>
-</svg>
-`;
-const replaySVG = `<svg width="15" height="15" viewBox="0 0 800 800" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-              <rect y="15" width="800" height="770" fill="url(#pattern0_16_116)" style="transform: translateY(10px);"></rect>
-              <defs>
-                <pattern id="pattern0_16_116" patternContentUnits="objectBoundingBox" width="1" height="1">
-                  <use xlink:href="#image0_16_116" transform="matrix(0.00100196 0 0 0.00104085 -0.317484 0.00469463)"></use>
-                </pattern>
-                <image id="image0_16_116" width="3072" height="2048" preserveAspectRatio="none" xlink:href="../svg_texture/replay_texture.png"/>
-              </defs>
-            </svg>`;
-const uploadSVG = `<svg width="15" height="15" viewBox="0 0 1500 1500" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-              <rect width="1500" height="1500" fill="url(#pattern0_2_166)"></rect>
-              <defs>
-                <pattern id="pattern0_2_166" patternContentUnits="objectBoundingBox" width="1" height="1">
-                  <use xlink:href="#image0_2_166" transform="scale(0.000666667)"></use>
-                </pattern>
-                <image id="image0_2_166" width="1500" height="1500" preserveAspectRatio="none" xlink:href="../svg_texture/upload_texture.png"/>
-              </defs>
-            </svg>`;
-const communitySVG = `<svg
-              width="15"
-              height="15"
-              viewBox="0 0 1500 1500"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              xmlns:xlink="http://www.w3.org/1999/xlink"
-            >
-              <rect width="1500" height="1500" fill="url(#pattern0_32_64)" />
-              <defs>
-                <pattern
-                  id="pattern0_32_64"
-                  patternContentUnits="objectBoundingBox"
-                  width="1"
-                  height="1"
-                >
-                  <use
-                    xlink:href="#image0_32_64"
-                    transform="scale(0.000666667)"
-                  />
-                </pattern>
-                <image
-                  id="image0_32_64"
-                  width="1500"
-                  height="1500"
-                  preserveAspectRatio="none"
-                  xlink:href="../svg_texture/community_texture.png"
-                />
-              </defs>
-            </svg>`;
-const loungeSVG = `<svg width="15" height="15" viewBox="0 0 800 800" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-              <rect x="19" y="15" width="781" height="770" fill="url(#pattern0_15_110)" style="transform: translate(-20px, -20px);"></rect>
-              <defs>
-                <pattern id="pattern0_15_110" patternContentUnits="objectBoundingBox" width="1" height="1">
-                  <use xlink:href="#image0_15_110" transform="matrix(0.00182378 0 0 0.00184957 -0.169575 0.0368672)"></use>
-                </pattern>
-                <image id="image0_15_110" width="1536" height="1024" preserveAspectRatio="none" xlink:href="../svg_texture/lounge_texture.png"/>
-              </defs>
-            </svg>`;
-const bannerSVG = `<svg
-              width="15"
-              height="15"
-              viewBox="0 0 1200 1200"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              xmlns:xlink="http://www.w3.org/1999/xlink"
-            >
-              <g clip-path="url(#clip0_32_87)">
-                <rect width="1200" height="1200" fill="url(#pattern0_32_87)" />
-              </g>
-              <defs>
-                <pattern
-                  id="pattern0_32_87"
-                  patternContentUnits="objectBoundingBox"
-                  width="1"
-                  height="1"
-                >
-                  <use
-                    xlink:href="#image0_32_87"
-                    transform="scale(0.000833333)"
-                  />
-                </pattern>
-                <clipPath id="clip0_32_87">
-                  <rect width="1200" height="1200" fill="white" />
-                </clipPath>
-                <image
-                  id="image0_32_87"
-                  width="1200"
-                  height="1200"
-                  preserveAspectRatio="none"
-                  xlink:href="../svg_texture/banner_texture.png"
-                />
-              </defs>
-            </svg>`;
-const logPowerTitleSVG = `<svg
-              width="15"
-              height="15"
-              viewBox="0 0 72 72"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              xmlns:xlink="http://www.w3.org/1999/xlink"
-            >
-              <rect width="72" height="72" fill="url(#pattern0_43_657)"></rect>
-              <defs>
-                <pattern
-                  id="pattern0_43_657"
-                  patternContentUnits="objectBoundingBox"
-                  width="1"
-                  height="1"
-                >
-                  <use
-                    xlink:href="#image0_43_657"
-                    transform="scale(0.0138889)"
-                  ></use>
-                </pattern>
-                <image
-                  id="image0_43_657"
-                  width="72"
-                  height="72"
-                  preserveAspectRatio="none"
-                  xlink:href="../svg_texture/log_power_texture.png"
-                ></image>
-              </defs>
-            </svg>`;
-const logPowerPredictionStartSVG = `
-            <svg
-              width="15"
-              height="15"
-              viewBox="0 0 256 256"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              xmlns:xlink="http://www.w3.org/1999/xlink"
-            >
-              <rect width="256" height="256" fill="url(#pattern0_63_101)" />
-              <defs>
-                <pattern
-                  id="pattern0_63_101"
-                  patternContentUnits="objectBoundingBox"
-                  width="1"
-                  height="1"
-                >
-                  <use
-                    xlink:href="#image0_63_101"
-                    transform="scale(0.00390625)"
-                  />
-                </pattern>
-                <image
-                  id="image0_63_101"
-                  width="256"
-                  height="256"
-                  preserveAspectRatio="none"
-                  xlink:href="../svg_texture/log_power_prediction_start_texture.png"
-                />
-              </defs>
-            </svg>
-            `;
-const logPowerPredictionEndSVG = `
-<svg
-          width="15"
-          height="15"
-          viewBox="0 0 72 72"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          xmlns:xlink="http://www.w3.org/1999/xlink"
-        >
-          <rect width="72" height="72" fill="url(#pattern0_70_70)"></rect>
-          <defs>
-            <pattern
-              id="pattern0_70_70"
-              patternContentUnits="objectBoundingBox"
-              width="1"
-              height="1"
-            >
-              <use
-                xlink:href="#image0_70_70"
-                transform="scale(0.0138889)"
-              ></use>
-            </pattern>
-            <image
-              id="image0_70_70"
-              width="72"
-              height="72"
-              preserveAspectRatio="none"
-              xlink:href="../svg_texture/log_power_prediction_end_texture.png"
-            ></image>
-          </defs>
-        </svg>
-`;
-const logPowerPredictionCancelledSVG = `
-<svg
-  width="15"
-  height="15"
-  viewBox="0 0 800 800"
-  fill="none"
-  xmlns="http://www.w3.org/2000/svg"
-  xmlns:xlink="http://www.w3.org/1999/xlink"
->
-  <rect width="781" height="770" fill="url(#pattern0_38_64)" />
-  <defs>
-    <pattern
-      id="pattern0_38_64"
-      patternContentUnits="objectBoundingBox"
-      width="1"
-      height="1"
-    >
-      <use
-        xlink:href="#image0_38_64"
-        transform="matrix(0.000918481 0 0 0.000931471 -0.28715 0.00649351)"
-      />
-    </pattern>
-    <image
-      id="image0_38_64"
-      width="3072"
-      height="2048"
-      preserveAspectRatio="none"
-      xlink:href="../svg_texture/log_power_prediction_cancelled_texture.png"
-    ></image>
-  </defs>
-</svg>
-`;
-const logPowerPredictionLoseSVG = `
-<svg width="15" height="15" viewBox="0 0 72 72" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-    <rect width="72" height="72" fill="url(#pattern0_72_70)"/>
-    <defs>
-        <pattern id="pattern0_72_70" patternContentUnits="objectBoundingBox" width="1" height="1">
-          <use xlink:href="#image0_72_70" transform="scale(0.0138889)"/>
-        </pattern>
-    <image id="image0_72_70" width="72" height="72" preserveAspectRatio="none" xlink:href="../svg_texture/log_power_prediction_lose_texture.png"/>
-    </defs>
-</svg>
+function makeIconSVG(filename, width = 15, height = 15, style = "") {
+  const styleAttr = style ? ` style="${style}"` : "";
+  return `<svg width="${width}" height="${height}" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg"${styleAttr}><image width="64" height="64" href="../svg_texture/${filename}"/></svg>`;
+}
 
-`;
+const liveOnSVG = makeIconSVG("live_on_texture.svg");
+const liveOffSVG = makeIconSVG("live_off_texture.svg");
+const liveChangeSVG = makeIconSVG("live_change_texture.svg");
+const watchPartySVG = makeIconSVG("watch_party_texture.svg");
+const dropsSVG = makeIconSVG("drops_texture.svg");
+const partyStartSVG = makeIconSVG("party_start_texture.svg");
+const partyEndSVG = makeIconSVG("party_end_texture.svg");
+const partyLiveHostSVG = makeIconSVG(
+  "party_host_texture.svg",
+  10,
+  10,
+  "vertical-align: text-bottom;",
+);
+const partyHostSVG = makeIconSVG(
+  "party_host_texture.svg",
+  10,
+  10,
+  "vertical-align: text-bottom;",
+);
+const partyDonationStartSVG = makeIconSVG("party_donation_start_texture.svg");
+const partyDonationEndSVG = makeIconSVG("party_donation_end_texture.svg");
+const restrictOnSVG = makeIconSVG("restrict_on_texture.svg");
+const restrictOffSVG = makeIconSVG("restrict_off_texture.svg");
+const replaySVG = makeIconSVG("replay_texture.svg");
+const uploadSVG = makeIconSVG("upload_texture.svg");
+const communitySVG = makeIconSVG("community_texture.svg");
+const loungeSVG = makeIconSVG("lounge_texture.svg");
+const bannerSVG = makeIconSVG("banner_texture.svg");
+const logPowerTitleSVG = makeIconSVG("log_power_texture.svg");
+const logPowerPredictionStartSVG = makeIconSVG(
+  "log_power_prediction_start_texture.svg",
+);
+const logPowerPredictionEndSVG = makeIconSVG(
+  "log_power_prediction_end_texture.svg",
+);
+const logPowerPredictionCancelledSVG = makeIconSVG(
+  "log_power_prediction_cancelled_texture.svg",
+);
+const logPowerPredictionLoseSVG = makeIconSVG(
+  "log_power_prediction_lose_texture.svg",
+);
 const logPowerPredictionVersusSVG = `
 <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 16 17" fill="none" class="live_chatting_prediction_message_icon_vs__brb1n" style="
     color: #168f5c;
@@ -455,74 +129,21 @@ const addBookmarkSVG = `<svg class="chzzk-bookmark-icon" width="20" height="20" 
 <path d="M16.8203 2H7.18031C5.05031 2 3.32031 3.74 3.32031 5.86V19.95C3.32031 21.75 4.61031 22.51 6.19031 21.64L11.0703 18.93C11.5903 18.64 12.4303 18.64 12.9403 18.93L17.8203 21.64C19.4003 22.52 20.6903 21.76 20.6903 19.95V5.86C20.6803 3.74 18.9503 2 16.8203 2ZM14.5003 11.4H12.7503V13.21C12.7503 13.62 12.4103 13.96 12.0003 13.96C11.5903 13.96 11.2503 13.62 11.2503 13.21V11.4H9.50031C9.09031 11.4 8.75031 11.06 8.75031 10.65C8.75031 10.24 9.09031 9.9 9.50031 9.9H11.2503V8.21C11.2503 7.8 11.5903 7.46 12.0003 7.46C12.4103 7.46 12.7503 7.8 12.7503 8.21V9.9H14.5003C14.9103 9.9 15.2503 10.24 15.2503 10.65C15.2503 11.06 14.9103 11.4 14.5003 11.4Z" fill="#292D32"></path>
 </svg>`;
 
-function makeCheeseSVG(uniqueId = Math.random().toString(36).slice(2)) {
-  const pid = `pattern0_15_110_${uniqueId}`;
-  const iid = `image0_15_110_${uniqueId}`;
-  return `
-  <svg width="15" height="14" viewBox="0 0 800 800" fill="none" style="vertical-align: text-bottom;"
-       xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-    <rect x="19" y="15" width="781" height="770" fill="url(#${pid})" style="transform: translate(-20px, -20px)"></rect>
-    <defs>
-      <pattern id="${pid}" patternContentUnits="objectBoundingBox" width="1" height="1">
-        <use xlink:href="#${iid}" transform="matrix(0.00182378 0 0 0.00184957 -0.169575 0.0368672)"></use>
-      </pattern>
-      <image id="${iid}" width="1536" height="1296" preserveAspectRatio="none"
-             xlink:href="../svg_texture/lounge_texture.png"/>
-    </defs>
-  </svg>`;
+function makeCheeseSVG(_uniqueId) {
+  return makeIconSVG(
+    "lounge_texture.svg",
+    15,
+    14,
+    "vertical-align: text-bottom;",
+  );
 }
 
 function makeLogPowerTitleSVG() {
-  const uniqueId = Math.random().toString(36).slice(2);
-  const patternId = `pattern0_43_657_${uniqueId}`;
-  const imageId = `image0_43_657_${uniqueId}`;
-
-  return `<svg
-              width="15"
-              height="15"
-              viewBox="0 0 72 72"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              xmlns:xlink="http://www.w3.org/1999/xlink"
-            >
-              <rect width="72" height="72" fill="url(#${patternId})"></rect>
-              <defs>
-                <pattern
-                  id="${patternId}"
-                  patternContentUnits="objectBoundingBox"
-                  width="1"
-                  height="1"
-                >
-                  <use
-                    xlink:href="#${imageId}"
-                    transform="scale(0.0138889)"
-                  ></use>
-                </pattern>
-                <image
-                  id="${imageId}"
-                  width="72"
-                  height="72"
-                  preserveAspectRatio="none"
-                  xlink:href="../svg_texture/log_power_texture.png"
-                ></image>
-              </defs>
-            </svg>`;
+  return makeIconSVG("log_power_texture.svg", 15, 15);
 }
 
 function makeSubscriberGiftSVG() {
-  const uniqueId = Math.random().toString(36).slice(2);
-  const patternId = `pattern0_84_70_${uniqueId}`;
-  const imageId = `image0_84_70_${uniqueId}`;
-
-  return `<svg width="16" height="16" viewBox="0 0 72 72" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
-    <rect width="72" height="72" fill="url(#${patternId})"></rect>
-    <defs>
-      <pattern id="${patternId}" patternContentUnits="objectBoundingBox" width="1" height="1">
-        <use xlink:href="#${imageId}" transform="scale(0.0138889)"></use>
-      </pattern>
-      <image id="${imageId}" width="72" height="72" preserveAspectRatio="none" xlink:href="../svg_texture/subscriber_gift_texture.png"></image>
-    </defs>
-  </svg>`;
+  return makeIconSVG("subscriber_gift_texture.svg", 16, 16);
 }
 
 function makeLogPowerSVG() {

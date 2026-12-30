@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="crGold" x1="12" y1="14" x2="52" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF08A"/>
+      <stop offset="50%" stop-color="#FFC125"/>
+      <stop offset="100%" stop-color="#C87508"/>
+    </linearGradient>
+    <linearGradient id="velvet" x1="20" y1="22" x2="44" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EF4444"/><stop offset="100%" stop-color="#991B1B"/>
+    </linearGradient>
+  </defs>
+  <!-- Crimson inner velvet cushion -->
+  <path d="M16 42c2-12 9-18 16-18s14 6 16 18H16Z" fill="url(#velvet)"/>
+  <!-- Crown silhouette -->
+  <path d="M11 22l11 13L32 16l10 19 11-13-4 28a4 4 0 0 1-4 3.5H19a4 4 0 0 1-4-3.5L11 22Z" fill="url(#crGold)"/>
+  <!-- Tip pearls -->
+  <circle cx="11" cy="19.5" r="4.2" fill="#FFE66D"/>
+  <circle cx="32" cy="13.5" r="4.8" fill="#FFE66D"/>
+  <circle cx="53" cy="19.5" r="4.2" fill="#FFE66D"/>
+  <!-- Band jewels -->
+  <circle cx="32" cy="44" r="4.2" fill="#EF4444"/>
+  <circle cx="20.5" cy="44" r="3" fill="#10B981"/>
+  <circle cx="43.5" cy="44" r="3" fill="#3B82F6"/>
+</svg>

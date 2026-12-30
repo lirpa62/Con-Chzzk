@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="dTop" x1="16" y1="8" x2="48" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/><stop offset="100%" stop-color="#E8EEF8"/>
+    </linearGradient>
+    <linearGradient id="dLeft" x1="10" y1="22" x2="32" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#DFE6F4"/><stop offset="100%" stop-color="#BAC5DC"/>
+    </linearGradient>
+    <linearGradient id="dRight" x1="32" y1="24" x2="54" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F2F5FC"/><stop offset="100%" stop-color="#CFD8EC"/>
+    </linearGradient>
+  </defs>
+  <!-- Top face -->
+  <path d="M29.2 8.4a6 6 0 0 1 5.6 0l17.6 9.3c2.4 1.3 2.4 4.7 0 6L34.8 33a6 6 0 0 1-5.6 0L11.6 23.7c-2.4-1.3-2.4-4.7 0-6L29.2 8.4Z" fill="url(#dTop)"/>
+  <!-- Left face -->
+  <path d="M10 23.5c0-1.9 2-3.1 3.7-2.2L30.5 30c1 .5 1.5 1.5 1.5 2.6v21c0 1.9-2 3.1-3.7 2.2L12.6 47.4A5 5 0 0 1 10 43V23.5Z" fill="url(#dLeft)"/>
+  <!-- Right face -->
+  <path d="M54 23.5c0-1.9-2-3.1-3.7-2.2L33.5 30c-1 .5-1.5 1.5-1.5 2.6v21c0 1.9 2 3.1 3.7 2.2l15.7-8.4A5 5 0 0 0 54 43V23.5Z" fill="url(#dRight)"/>
+  <!-- Coral pip on top -->
+  <ellipse cx="32" cy="20.4" rx="5.2" ry="3.1" fill="#FF3D68"/>
+  <!-- 2 pips on left -->
+  <ellipse cx="16.8" cy="31.5" rx="2.6" ry="3.5" transform="rotate(-18 16.8 31.5)" fill="#3730A3"/>
+  <ellipse cx="25.2" cy="44.8" rx="2.6" ry="3.5" transform="rotate(-18 25.2 44.8)" fill="#3730A3"/>
+  <!-- 3 pips on right -->
+  <ellipse cx="48" cy="31.2" rx="2.4" ry="3.3" transform="rotate(18 48 31.2)" fill="#3730A3"/>
+  <ellipse cx="43" cy="39" rx="2.4" ry="3.3" transform="rotate(18 43 39)" fill="#3730A3"/>
+  <ellipse cx="38" cy="46.8" rx="2.4" ry="3.3" transform="rotate(18 38 46.8)" fill="#3730A3"/>
+  <!-- Subtle outer stroke for crisp contrast on white -->
+  <path d="M29.2 8.4a6 6 0 0 1 5.6 0l16.8 8.9A4.5 4.5 0 0 1 54 21.3V43a5 5 0 0 1-2.6 4.4l-16.6 8.9a6 6 0 0 1-5.6 0L12.6 47.4A5 5 0 0 1 10 43V21.3a4.5 4.5 0 0 1 2.4-4L29.2 8.4Z" stroke="#94A3B8" stroke-width="1.4" stroke-linejoin="round"/>
+</svg>

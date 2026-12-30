@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="aTop" x1="12" y1="8" x2="54" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93B4FF"/>
+      <stop offset="55%" stop-color="#5B82F6"/>
+      <stop offset="100%" stop-color="#3B5BDB"/>
+    </linearGradient>
+    <linearGradient id="aBot" x1="52" y1="56" x2="10" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#84A8FF"/>
+      <stop offset="55%" stop-color="#4C72EC"/>
+      <stop offset="100%" stop-color="#2E4CC4"/>
+    </linearGradient>
+  </defs>
+  <path d="M47 28c0-8.3-6.7-15-15-15-4.3 0-8.1 1.8-10.9 4.7l4.2 3.3c.8.6.4 1.9-.6 2l-13.5 1.4c-.9.1-1.6-.7-1.5-1.6L11.5 9.4c.1-1 1.4-1.4 2.1-.7l3.7 3.5C21.1 8.4 26.3 6 32 6c12.2 0 22 9.8 22 22a3.5 3.5 0 1 1-7 0Z" fill="url(#aTop)"/>
+  <path d="M17 36c0 8.3 6.7 15 15 15 4.3 0 8.1-1.8 10.9-4.7l-4.2-3.3c-.8-.6-.4-1.9.6-2l13.5-1.4c.9-.1 1.6.7 1.5 1.6l-1.8 13.4c-.1 1-1.4 1.4-2.1.7l-3.7-3.5C42.9 55.6 37.7 58 32 58c-12.2 0-22-9.8-22-22a3.5 3.5 0 1 1 7 0Z" fill="url(#aBot)"/>
+</svg>

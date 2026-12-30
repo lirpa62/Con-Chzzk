@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bell" x1="12" y1="8" x2="44" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF08A"/>
+      <stop offset="50%" stop-color="#FFC125"/>
+      <stop offset="100%" stop-color="#E07B00"/>
+    </linearGradient>
+    <radialGradient id="clapper" cx="40%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FFA94D"/>
+      <stop offset="100%" stop-color="#C2410C"/>
+    </radialGradient>
+    <radialGradient id="badge" cx="35%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#4DF7AE"/>
+      <stop offset="55%" stop-color="#1EC278"/>
+      <stop offset="100%" stop-color="#0E8750"/>
+    </radialGradient>
+    <mask id="badgeCut">
+      <rect width="64" height="64" fill="#FFFFFF"/>
+      <circle cx="46.5" cy="45.5" r="15.5" fill="#000000"/>
+    </mask>
+  </defs>
+  <!-- Golden bell with clean cutout around badge -->
+  <g mask="url(#badgeCut)">
+    <circle cx="28" cy="49.5" r="6" fill="url(#clapper)"/>
+    <circle cx="28" cy="10.5" r="3.8" fill="#F59E0B"/>
+    <path d="M28 12.5c-9.8 0-16 7.3-16 18 0 6.1-2.4 9.9-4.9 12.5-1.3 1.4-.4 3.8 1.6 3.8h38.6c2 0 2.9-2.4 1.6-3.8-2.5-2.6-4.9-6.4-4.9-12.5 0-10.7-6.2-18-16-18Z" fill="url(#bell)"/>
+    <path d="M18.6 24c.9-4.4 3.7-7.2 7.4-8" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="3" stroke-linecap="round"/>
+  </g>
+  <!-- Chzzk-emerald '+' badge -->
+  <circle cx="46.5" cy="45.5" r="13" fill="url(#badge)"/>
+  <path d="M46.5 39.2v12.6M40.2 45.5h12.6" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round"/>
+</svg>

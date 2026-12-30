@@ -37,7 +37,7 @@ INCLUDE_PATHS=(
   "icon_48.png"
   "icon_128.png"
   "icon_disabled.png"
-  "hide_thumbnail.png"
+  "hide_thumbnail.svg"
   "thumbnail.gif"
 )
 
